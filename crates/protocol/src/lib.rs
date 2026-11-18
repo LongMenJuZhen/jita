@@ -43,6 +43,63 @@ impl Notification {
     }
 }
 
+// ------------------------------------------------- 模型提供方配置（共享契约）
+
+/// 客户端「凭据」配置页写入、harnessd 读取的本机模型提供方配置（文档 06 / 09）。
+///
+/// 只存本机文件，不经 Cloudflare；节点之间的凭据同步走文档 04 的点对点机制。
+/// 环境变量 `JITA_PROVIDER_*` 优先级高于这份文件。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ProviderSettings {
+    /// 关闭时 harnessd 仍按 `JITA_PROVIDER_*` 环境变量 / 脚本推理运行。
+    pub enabled: bool,
+    /// OpenAI 兼容端点的纯 origin，如 `https://api.openai.com`、`http://127.0.0.1:11434`。
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub system_prompt: String,
+    /// GDK 回合起点的用户消息（对应 `JITA_PROVIDER_PROMPT`）。
+    pub kickoff_prompt: String,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            system_prompt: String::new(),
+            kickoff_prompt: String::new(),
+        }
+    }
+}
+
+/// 直接指定配置文件路径的环境变量。
+pub const PROVIDER_CONFIG_PATH_ENV: &str = "JITA_PROVIDER_CONFIG";
+/// 改配置文件所在目录的环境变量。
+pub const PROVIDER_CONFIG_DIR_ENV: &str = "JITA_CONFIG_DIR";
+pub const PROVIDER_CONFIG_FILENAME: &str = "provider.toml";
+
+/// 配置文件的本机路径：`JITA_PROVIDER_CONFIG` 直接指定 > `JITA_CONFIG_DIR` >
+/// 默认 `$HOME/.config/jita/provider.toml`。WASM coordinator 没有本机文件，
+/// 这个函数只在 native 目标编译。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn provider_config_path() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os(PROVIDER_CONFIG_PATH_ENV) {
+        return std::path::PathBuf::from(p);
+    }
+    let dir = std::env::var_os(PROVIDER_CONFIG_DIR_ENV)
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".config").join("jita"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    dir.join(PROVIDER_CONFIG_FILENAME)
+}
+
 pub const MAGIC: &[u8; 8] = b"HARNESS1";
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 

@@ -6,10 +6,13 @@
 //!
 //! 点击产生的 `ClientCommand` 由 `ClientNode` 经 iroh 直连发给 driver/热备，
 //! 这里先收集到本地 pending 队列（窗口运行时再接异步节点连接）。
+//!
+//! `--open-settings` 打开「凭据」配置页（docs/09），用于无人工干预的窗口验收。
 
 use eframe::egui;
 use harness_client::{
     ClientCommand, SessionSummary,
+    settings::SettingsState,
     ui::{AppState, ReplicaStatus, render},
 };
 
@@ -22,7 +25,7 @@ struct JitaApp {
 }
 
 impl JitaApp {
-    fn new(smoke_frames: usize) -> Self {
+    fn new(smoke_frames: usize, open_settings: bool) -> Self {
         let state = AppState {
             pool_name: "my-pool".into(),
             selected: Some("s1".into()),
@@ -43,6 +46,9 @@ impl JitaApp {
             ],
             needs_you: vec!["批准一次 git push".into()],
             notifications: vec!["发生替补 · epoch 3 → 4".into()],
+            // 从本机 provider.toml 载入「凭据」配置页
+            settings: SettingsState::load_default(),
+            settings_open: open_settings,
             ..Default::default()
         };
         Self {
@@ -58,9 +64,12 @@ impl eframe::App for JitaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.frames == 0 {
             eprintln!("jita-client: first frame on native viewport");
+            if self.state.settings_open {
+                eprintln!("jita-client: settings page open");
+            }
         }
-        // 同一套三栏布局，原生窗口与无窗口验收共用；render 收 &mut Ui
-        self.pending.extend(render(ui, &self.state));
+        // 同一套三栏布局，原生窗口与无窗口验收共用；render 收 &mut AppState
+        self.pending.extend(render(ui, &mut self.state));
         // 指令待由 ClientNode 经 iroh 发出；窗口退出前保留去重所需的 requestId
         if !self.pending.is_empty() {
             egui::Window::new("待发送指令")
@@ -86,12 +95,15 @@ impl eframe::App for JitaApp {
 }
 
 fn main() -> eframe::Result<()> {
-    let smoke_frames = std::env::args()
+    let args: Vec<String> = std::env::args().collect();
+    let smoke_frames = args
+        .iter()
         .find_map(|a| {
             a.strip_prefix("--smoke-frames=")
                 .and_then(|v| v.parse::<usize>().ok())
         })
         .unwrap_or(0);
+    let open_settings = args.iter().any(|a| a == "--open-settings");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -101,6 +113,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Jita",
         options,
-        Box::new(move |_cc| Ok(Box::new(JitaApp::new(smoke_frames)))),
+        Box::new(move |_cc| Ok(Box::new(JitaApp::new(smoke_frames, open_settings)))),
     )
 }

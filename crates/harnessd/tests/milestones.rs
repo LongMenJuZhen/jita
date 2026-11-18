@@ -2,7 +2,7 @@
 //! 且命令指向的测试文件真实存在。`scripts/verify-milestones.sh` 是入口。
 //!
 //! 新设计（PR #4）：MVP 只有 M0-M5；统一模型服务/显存调度在「MVP 之后」，
-//! 因此脚本不再单列 M6 门槛。M0 新增「本地小模型跑通简单任务」，
+//! 因此脚本不再单列 M6 门槛。M0 新增「本地小模型跑通简单任务」和「凭据配置闭环」，
 //! M1 新增「单机版：不配置 Cloudflare + 断网仍可用」。
 
 use anyhow::Result;
@@ -11,6 +11,7 @@ use std::path::Path;
 #[test]
 fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
     let doc = include_str!("../../../docs/07-milestones.md");
+    let ui_doc = include_str!("../../../docs/09-ui.md");
     let script = include_str!("../../../scripts/verify-milestones.sh");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
@@ -29,6 +30,7 @@ fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
     let gates = [
         ("M0", "crates/harnessd/tests/failover.rs"),
         ("M0", "crates/harnessd/tests/local_llm.rs"),
+        ("M0", "crates/harnessd/tests/provider_config.rs"),
         ("M1", "crates/harnessd/tests/checkpoint.rs"),
         ("M1", "crates/harnessd/tests/single_device.rs"),
         ("M2", "crates/harnessd/tests/local_models.rs"),
@@ -49,9 +51,22 @@ fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
     }
 
     // 新门槛必须真的挂到脚本命令上（不是只写在 DESC 里）
-    for probe in ["--test local_llm", "--test single_device"] {
+    for probe in [
+        "--test local_llm",
+        "--test single_device",
+        "--test provider_config",
+    ] {
         assert!(script.contains(probe), "脚本缺少新门槛命令 {probe}");
     }
+    // 「凭据」配置页的设计与实现同步进 docs/09-ui.md
+    assert!(
+        ui_doc.contains("配置页（凭据）") && ui_doc.contains("JITA_PROVIDER_CONFIG"),
+        "docs/09-ui.md 缺少配置页说明"
+    );
+    assert!(
+        root.join("docs/ui/mockups/04-settings.html").exists(),
+        "配置页界面稿 04-settings.html 不存在"
+    );
     // 分层后框架核心的单元测试改由 harness-core 跑（不能还是 harnessd --lib）
     assert!(
         script.contains("-p harness-core --lib replication")

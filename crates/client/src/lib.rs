@@ -6,6 +6,7 @@
 //! 「指令收件箱 + requestId 去重」这一正确性核心。
 
 pub mod node;
+pub mod settings;
 pub mod ui;
 
 use harness_protocol::Seq;

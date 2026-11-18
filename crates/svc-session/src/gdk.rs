@@ -441,16 +441,14 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     });
 
     // GDK 的 messages_since_kickoff 需要一个用户消息作为回合起点。
-    // `--provider` 时可用 JITA_PROVIDER_PROMPT 指定真实任务，避免小模型被
-    // 默认 kickoff 文本带偏（默认保持脚本模式不变）。
+    // `--provider` 时可用 JITA_PROVIDER_PROMPT 或客户端「凭据」页配置真实任务，
+    // 避免小模型被默认 kickoff 文本带偏（默认保持脚本模式不变）。
     if !rp
         .records
         .iter()
         .any(|r| r.kind == RecordKind::UserMessage)
     {
-        let kickoff_text = std::env::var("JITA_PROVIDER_PROMPT")
-            .unwrap_or_else(|_| "run scripted M0 loop".to_owned());
-        let kickoff = Message::user().with_text(kickoff_text);
+        let kickoff = Message::user().with_text(crate::provider::kickoff_prompt());
         runtime.log.lock().unwrap().append(
             RecordKind::UserMessage,
             serde_json::to_value(&kickoff)?,
@@ -470,7 +468,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     // ToolOperation 执行，会话日志格式不变。
     let infer: Arc<dyn Inference<HarnessSession, ConversationEffect>> = if cfg.provider {
         let pcfg = crate::provider::ProviderConfig::from_env()?
-            .context("--provider 需要设置 JITA_PROVIDER_BASE_URL")?;
+            .context("--provider 需要配置模型提供方（JITA_PROVIDER_BASE_URL 或客户端「凭据」页）")?;
         Arc::new(crate::provider::ProviderInference::new(&pcfg, cfg.steps)?)
     } else {
         Arc::new(ScriptedInference {

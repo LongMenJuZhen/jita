@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><title>凭据 · 模型提供方</title><link rel="stylesheet" href="tokens.css">
+<style>
+  .settings { padding: var(--s5) var(--s6); display: grid; gap: var(--s5); align-content: start; max-width: 760px; }
+  .ph { display: flex; align-items: baseline; gap: var(--s3); }
+  .ph h1 { font-size: var(--fs-display); font-weight: 600; }
+  .ph .grow { flex: 1; }
+  .cfg { display: grid; gap: var(--s4); padding: var(--s5); }
+  .cfg .h { font-size: var(--fs-title); font-weight: 600; }
+  .row { display: grid; grid-template-columns: 160px 1fr; gap: var(--s3); align-items: center; }
+  .row > label { font-size: var(--fs-small); color: var(--text-2); }
+  .field { height: 30px; padding: 0 var(--s3); border: 1px solid var(--border-strong); border-radius: var(--r-control); background: var(--bg-window); color: var(--text-1); font: inherit; font-size: var(--fs-small); }
+  .field.mono { font-family: var(--font-mono); }
+  .key-row { display: flex; gap: var(--s2); align-items: center; }
+  .key-row .field { flex: 1; }
+  .area { min-height: 52px; padding: 8px var(--s3); border: 1px solid var(--border-strong); border-radius: var(--r-control); background: var(--bg-window); color: var(--text-1); font: inherit; font-size: var(--fs-small); resize: vertical; }
+  .acts { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; padding-top: var(--s2); border-top: 1px solid var(--border); }
+  .acts .grow { flex: 1; }
+  .note { font-size: var(--fs-meta); color: var(--text-3); }
+  .ok { color: var(--ok); }
+  .switch { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-small); }
+  .switch i { width: 30px; height: 17px; border-radius: 999px; background: var(--accent); position: relative; }
+  .switch i::after { content: ""; position: absolute; right: 2px; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--accent-text); }
+</style></head>
+<body>
+<div class="window no-inspector">
+
+  <aside class="sidebar">
+    <div class="pool-head">
+      <span class="pool-name">home</span>
+      <span class="meta">池</span>
+      <span class="pool-dots"><span class="dot ok"></span><span class="dot ok"></span><span class="dot idle"></span></span>
+    </div>
+    <button class="btn new-btn">＋ 新会话 <span class="kbd">⌘N</span></button>
+    <div class="group-label"><span>需要你处理</span><span>2</span></div>
+    <div class="s-row sel"><span class="dot accent"></span><span class="t">新节点申请入池</span><span class="time">刚刚</span><span class="sub">laptop-xps</span></div>
+    <div class="group-label"><span>运行中</span><span>3</span></div>
+    <div class="s-row"><span class="dot ok"></span><span class="t">实现 M0 会话日志</span><span class="time">刚刚</span><span class="sub">mac-vm 在跑</span></div>
+    <div class="spacer"></div>
+    <div class="node-mini">
+      <div class="r"><span class="dot ok"></span>mac-vm<span class="meta">2 个会话</span></div>
+      <div style="padding-top:6px"><button class="btn">凭据 <span class="kbd">⌘⇧K</span></button></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="settings">
+      <div class="ph">
+        <h1>凭据 · 模型提供方</h1>
+        <span class="grow"></span>
+        <span class="chip"><span class="dot ok"></span>保存在本机</span>
+      </div>
+
+      <div class="card cfg">
+        <div class="h">模型提供方 · OpenAI 兼容端点</div>
+        <div class="note">保存在本机 provider.toml（权限 0600），不经 Cloudflare；环境变量 JITA_PROVIDER_* 优先。API key 不写进会话日志。</div>
+
+        <div class="switch"><i></i>启用自定义端点<span class="note">关闭则回退到环境变量 / 脚本推理</span></div>
+
+        <div class="row"><label>Base URL</label><div class="field mono">https://api.openai.com</div></div>
+        <div class="row"><label>API Key</label>
+          <div class="key-row">
+            <div class="field mono">••••••••••••••••</div>
+            <button class="btn sm">显示</button>
+            <span class="note mono">sk-…d3f1</span>
+          </div>
+        </div>
+        <div class="row"><label>模型</label><div class="field mono">gpt-4o-mini</div></div>
+
+        <div class="row"><label>System Prompt</label><div class="area">你是 Jita 的脚本生成器，用 write_file 把结果写入工作区。</div></div>
+        <div class="row"><label>回合起点</label><div class="area">Write the text hello into a.txt using the write_file tool.</div></div>
+
+        <div class="acts">
+          <button class="btn">本地 Ollama · qwen3.5</button>
+          <button class="btn">从环境变量填充</button>
+          <button class="btn">清空</button>
+        </div>
+        <div class="acts">
+          <button class="btn primary">保存</button>
+          <button class="btn">重新载入</button>
+          <button class="btn">测试连接</button>
+          <span class="grow"></span>
+          <span class="note ok">端点可达 · HTTP 200 · 未发送 API key</span>
+        </div>
+        <div class="note mono">配置文件：~/.config/jita/provider.toml</div>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

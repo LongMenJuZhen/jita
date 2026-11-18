@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 declare -A GATE=(
-  [M0]="cargo test -p harnessd --test failover -- --nocapture ; cargo test -p harnessd --test gdk_failover -- --nocapture ; cargo test -p harnessd --test local_llm -- --nocapture"
+  [M0]="cargo test -p harnessd --test failover -- --nocapture ; cargo test -p harnessd --test gdk_failover -- --nocapture ; cargo test -p harnessd --test local_llm -- --nocapture ; cargo test -p harnessd --test provider_config -- --nocapture"
   [M1]="cargo test -p harnessd --test checkpoint -- --nocapture ; cargo test -p harnessd --test single_device -- --nocapture"
   [M2]="cargo test -p harness-core --lib replication -- --nocapture ; cargo test -p harness-core --lib iroh_repl -- --nocapture ; cargo test -p harness-core --lib local_models -- --nocapture ; cargo test -p harnessd --test local_models -- --nocapture"
   [M3]="cargo test -p harnessd --test handover -- --nocapture ; cargo test -p harnessd --test netns_failover -- --nocapture ; cargo test -p harnessd --test failover_drill -- --nocapture ; cargo test -p harnessd --test side_effect -- --nocapture"
@@ -22,12 +22,12 @@ declare -A GATE=(
 )
 
 declare -A DESC=(
-  [M0]="随机 kill -9 100 次不重复执行/不丢已提交记录；本地小模型(Ollama qwen3.5)跑通一个简单任务"
+  [M0]="随机 kill -9 100 次不重复执行/不丢已提交记录；本地小模型(Ollama qwen3.5)跑通一个简单任务；UI 凭据配置闭环"
   [M1]="随机 kill 100 次会话/工作区/浏览器登录状态一致；不配置 Cloudflare + 断网仍可用（内置本地仲裁、epoch）"
   [M2]="热备在每个 seq 上与 driver 逐字节一致、断线重连追平、iroh QUIC 传输；端侧模型回归测试（MVP 后能力）"
   [M3]="断网 30 秒内 pc 接管、epoch+1、最多重做一次、旧 epoch 批次拒收、外部副作用不重复"
   [M4]="未批准节点拿不到密钥、吊销后旧 DEK 失效、env.toml/digest/只读根/真实包安装"
-  [M5]="原生 eframe/wgpu 窗口渲染、客户端 iroh 直连指令去重、替补通知"
+  [M5]="原生 eframe/wgpu 窗口渲染（含「凭据」配置页）、客户端 iroh 直连指令去重、替补通知"
 )
 
 ORDER=(M0 M1 M2 M3 M4 M5)

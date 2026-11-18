@@ -7,10 +7,16 @@
 //! 设计原则 1「状态先于内容」：谁在跑、有没有副本永远在会话顶栏可见。
 //! 原则 2「只在需要你时打扰」：侧栏第一组永远是「需要你处理」。
 //! 原则 3「内部操作安静，外部操作显眼」：外部工具调用用琥珀色卡片。
+//!
+//! 「凭据」配置页（`⌘⇧K` / Ctrl+Shift+K，docs/09）可视化编辑模型提供方端点，
+//! 保存到本机 provider.toml；harnessd 启动时读取，不经 Cloudflare。
 
 use egui::{Color32, RichText, Ui};
 
-use crate::{ClientCommand, CommandKind, SessionSummary};
+use crate::{
+    ClientCommand, CommandKind, SessionSummary,
+    settings::SettingsState,
+};
 
 pub const SIDEBAR_WIDTH: f32 = 248.0;
 pub const INSPECTOR_WIDTH: f32 = 368.0;
@@ -58,6 +64,10 @@ pub struct AppState {
     /// 需要用户处理的事件（审批 / 分叉 / 入池申请 / 需要登录）
     pub needs_you: Vec<String>,
     pub notifications: Vec<String>,
+    /// 「凭据」配置页是否打开（⌘⇧K / Ctrl+Shift+K）
+    pub settings_open: bool,
+    /// 模型提供方配置（本机 provider.toml，文档 06 / 09）
+    pub settings: SettingsState,
 }
 
 impl Default for AppState {
@@ -72,6 +82,8 @@ impl Default for AppState {
             replica: ReplicaStatus::None,
             needs_you: Vec::new(),
             notifications: Vec::new(),
+            settings_open: false,
+            settings: SettingsState::default(),
         }
     }
 }
@@ -100,15 +112,24 @@ pub fn command_for_action(action: Action, session_id: &str, request_id: &str) ->
 
 const AMBER: Color32 = Color32::from_rgb(214, 158, 46);
 const GREEN: Color32 = Color32::from_rgb(74, 168, 112);
-#[allow(dead_code)] // 失败态用色（docs/09：真正的失败才用红色）
 const RED: Color32 = Color32::from_rgb(214, 78, 78);
 const ACCENT: Color32 = Color32::from_rgb(143, 163, 255);
 
 /// 渲染整个应用，收集本帧由按钮点击产生的指令。
 /// egui 0.37 的入口是 `ctx.run_ui(input, |ui| render(ui, state))`，
 /// 窗口后端（eframe/wgpu）接上后直接复用本函数。
-pub fn render(ui: &mut egui::Ui, state: &AppState) -> Vec<ClientCommand> {
+pub fn render(ui: &mut egui::Ui, state: &mut AppState) -> Vec<ClientCommand> {
     let mut commands = Vec::new();
+
+    // 快捷键 ⌘⇧K / Ctrl+Shift+K：打开 / 关闭「凭据」配置页（docs/09）。
+    // Linux/Windows 上 ⌘ 换成 Ctrl，command 与 ctrl 任一为真都算。
+    if ui.input(|i| {
+        (i.modifiers.command || i.modifiers.ctrl)
+            && i.modifiers.shift
+            && i.key_pressed(egui::Key::K)
+    }) {
+        state.settings_open = !state.settings_open;
+    }
 
     egui::Panel::left("sidebar")
         .exact_size(SIDEBAR_WIDTH)
@@ -141,6 +162,10 @@ pub fn render(ui: &mut egui::Ui, state: &AppState) -> Vec<ClientCommand> {
             ui.label(RichText::new("通知").strong());
             for n in &state.notifications {
                 ui.label(format!("• {n}"));
+            }
+            ui.separator();
+            if ui.button("凭据 ⌘⇧K").clicked() {
+                state.settings_open = true;
             }
         });
 
@@ -217,7 +242,143 @@ pub fn render(ui: &mut egui::Ui, state: &AppState) -> Vec<ClientCommand> {
             });
     });
 
+    // 配置页是可收起的浮动窗口（docs/09 池概览「凭据」入口 + ⌘⇧K）。
+    // 用局部 open 变量，避免 Window::open 借用 state 字段时与闭包整体借用冲突。
+    if state.settings_open {
+        let mut open = true;
+        egui::Window::new("模型提供方 · 凭据")
+            .open(&mut open)
+            .default_width(560.0)
+            .collapsible(false)
+            .show(ui.ctx(), |ui| render_settings(ui, state));
+        state.settings_open = open;
+    }
+
     commands
+}
+
+/// 「凭据」配置页（docs/09）：可视化编辑模型提供方端点，保存本机 provider.toml。
+fn render_settings(ui: &mut Ui, state: &mut AppState) {
+    ui.label(RichText::new("模型提供方 · OpenAI 兼容端点").strong());
+    ui.label(
+        RichText::new(
+            "保存在本机 provider.toml（权限 0600），不经 Cloudflare；\
+             环境变量 JITA_PROVIDER_* 优先。API key 不写进会话日志。",
+        )
+        .weak()
+        .small(),
+    );
+    ui.separator();
+
+    ui.checkbox(
+        &mut state.settings.settings.enabled,
+        "启用自定义端点（关闭则回退到环境变量 / 脚本推理）",
+    );
+
+    egui::Grid::new("provider-fields")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Base URL");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.settings.settings.base_url)
+                    .hint_text("https://api.openai.com")
+                    .desired_width(340.0),
+            );
+            ui.end_row();
+
+            ui.label("API Key");
+            let masked = state.settings.masked_api_key();
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.settings.settings.api_key)
+                        .password(!state.settings.show_api_key)
+                        .desired_width(240.0),
+                );
+                let label = if state.settings.show_api_key {
+                    "隐藏"
+                } else {
+                    "显示"
+                };
+                if ui.button(label).clicked() {
+                    state.settings.show_api_key = !state.settings.show_api_key;
+                }
+                ui.label(RichText::new(masked).weak().small());
+            });
+            ui.end_row();
+
+            ui.label("模型");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.settings.settings.model)
+                    .hint_text("gpt-4o-mini / qwen3.5:0.8b")
+                    .desired_width(340.0),
+            );
+            ui.end_row();
+        });
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("提示词（可选）").strong());
+    ui.label(RichText::new("System Prompt").weak().small());
+    ui.add(
+        egui::TextEdit::multiline(&mut state.settings.settings.system_prompt)
+            .hint_text("留空用默认")
+            .desired_rows(2)
+            .desired_width(480.0),
+    );
+    ui.label(RichText::new("回合起点 · JITA_PROVIDER_PROMPT").weak().small());
+    ui.add(
+        egui::TextEdit::multiline(&mut state.settings.settings.kickoff_prompt)
+            .hint_text("留空用默认 kickoff")
+            .desired_rows(2)
+            .desired_width(480.0),
+    );
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("快捷填充").weak().small());
+    ui.horizontal(|ui| {
+        if ui.button("本地 Ollama · qwen3.5").clicked() {
+            state.settings.apply_ollama_preset();
+        }
+        if ui.button("从环境变量填充").clicked() {
+            state.settings.fill_from_env();
+        }
+        if ui.button("清空").clicked() {
+            state.settings.clear();
+        }
+    });
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button("保存").clicked() {
+            state.settings.save_default();
+        }
+        if ui.button("重新载入").clicked() {
+            let path = harness_protocol::provider_config_path();
+            match SettingsState::load(&path) {
+                Ok(loaded) => {
+                    state.settings = loaded;
+                    state.settings.note(true, "已从本机配置重新载入");
+                }
+                Err(e) => state.settings.note(false, format!("重新载入失败：{e}")),
+            }
+        }
+        if ui.button("测试连接").clicked() {
+            state.settings.test_connection();
+        }
+    });
+
+    if !state.settings.status.is_empty() {
+        let color = if state.settings.status_ok { GREEN } else { RED };
+        ui.label(RichText::new(&state.settings.status).color(color).small());
+    }
+    ui.label(
+        RichText::new(format!(
+            "配置文件：{}",
+            harness_protocol::provider_config_path().display()
+        ))
+        .weak()
+        .small(),
+    );
 }
 
 fn render_timeline(ui: &mut Ui, state: &AppState, commands: &mut Vec<ClientCommand>) {
@@ -358,13 +519,60 @@ mod tests {
     #[test]
     fn three_panel_ui_renders_without_window() {
         let ctx = egui::Context::default();
-        let state = sample_state();
+        let mut state = sample_state();
         // 无窗口也能跑一次布局 pass，验证三栏与所有组件能构建
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = render(ui, &state);
+            let _ = render(ui, &mut state);
         });
         // egui 0.37：未应用的字体纹理 delta 被 drop 时会 panic，无窗口测试里显式消费。
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn settings_page_renders_without_window() {
+        let ctx = egui::Context::default();
+        let mut state = sample_state();
+        state.settings_open = true;
+        state.settings.settings.enabled = true;
+        state.settings.settings.base_url = "https://api.example.com".into();
+        state.settings.settings.model = "qwen3.5:0.8b".into();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = render(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        assert!(state.settings_open, "配置页应保持打开");
+        assert_eq!(state.settings.settings.model, "qwen3.5:0.8b");
+    }
+
+    #[test]
+    fn shortcut_opens_settings_page() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        assert!(!state.settings_open);
+        let mut input = egui::RawInput::default();
+        // egui 0.37：修饰键状态由 Event::ModifiersChanged 更新（RawInput 无 modifiers 字段）
+        let mods = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            shift: true,
+            ..Default::default()
+        };
+        input.events.push(egui::Event::ModifiersChanged(mods));
+        input.events.push(egui::Event::Key {
+            key: egui::Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        });
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = render(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        assert!(
+            state.settings_open,
+            "Ctrl/Cmd+Shift+K 应打开「凭据」配置页"
+        );
     }
 
     #[test]

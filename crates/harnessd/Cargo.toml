@@ -24,4 +24,5 @@ tokio = { workspace = true }
 [dev-dependencies]
 harness-protocol = { workspace = true }
 harness-arbiter = { workspace = true }
+harness-client = { workspace = true }
 iroh = { workspace = true }

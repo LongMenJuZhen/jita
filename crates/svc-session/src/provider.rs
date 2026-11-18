@@ -30,23 +30,82 @@ pub struct ProviderConfig {
     pub system_prompt: String,
 }
 
+const DEFAULT_MODEL: &str = "gpt-4o-mini";
+const DEFAULT_SYSTEM: &str = "你是 Jita 的脚本生成器。用 write_file 工具把结果写入工作区。";
+
 impl ProviderConfig {
-    /// 从环境变量读配置；缺少 base_url 时返回 None（用脚本推理）。
+    /// 配置来源优先级（文档 06 / 09）：
+    /// `JITA_PROVIDER_*` 环境变量 > 客户端「凭据」页保存的本机 provider.toml
+    /// > None（脚本推理）。
     pub fn from_env() -> Result<Option<Self>> {
-        let base_url = match std::env::var("JITA_PROVIDER_BASE_URL") {
-            Ok(v) if !v.is_empty() => v,
-            _ => return Ok(None),
-        };
+        if let Ok(v) = std::env::var("JITA_PROVIDER_BASE_URL") {
+            if !v.trim().is_empty() {
+                return Ok(Some(Self {
+                    base_url: v.trim().trim_end_matches('/').to_owned(),
+                    api_key: std::env::var("JITA_PROVIDER_API_KEY").unwrap_or_default(),
+                    model: env_or("JITA_PROVIDER_MODEL", DEFAULT_MODEL),
+                    system_prompt: env_or("JITA_PROVIDER_SYSTEM", DEFAULT_SYSTEM),
+                }));
+            }
+        }
+        Self::from_saved(&harness_protocol::provider_config_path())
+    }
+
+    /// 从客户端保存的本机配置读。可传入临时路径做验收测试，不碰全局环境变量。
+    pub fn from_saved(path: &std::path::Path) -> Result<Option<Self>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("读取 {}", path.display()))?;
+        let s: harness_protocol::ProviderSettings = toml::from_str(&text)
+            .with_context(|| format!("解析 {}", path.display()))?;
+        if !s.enabled || s.base_url.trim().is_empty() {
+            return Ok(None);
+        }
         Ok(Some(Self {
-            base_url,
-            api_key: std::env::var("JITA_PROVIDER_API_KEY").unwrap_or_default(),
-            model: std::env::var("JITA_PROVIDER_MODEL")
-                .unwrap_or_else(|_| "gpt-4o-mini".to_owned()),
-            system_prompt: std::env::var("JITA_PROVIDER_SYSTEM").unwrap_or_else(|_| {
-                "你是 Jita 的脚本生成器。用 write_file 工具把结果写入工作区。".to_owned()
-            }),
+            base_url: s.base_url.trim().trim_end_matches('/').to_owned(),
+            api_key: s.api_key,
+            model: non_empty_or(s.model, DEFAULT_MODEL),
+            system_prompt: non_empty_or(s.system_prompt, DEFAULT_SYSTEM),
         }))
     }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    match std::env::var(key) {
+        Ok(v) if !v.is_empty() => v,
+        _ => default.to_owned(),
+    }
+}
+
+fn non_empty_or(v: String, default: &str) -> String {
+    if v.trim().is_empty() {
+        default.to_owned()
+    } else {
+        v
+    }
+}
+
+/// GDK 回合起点的用户消息：`JITA_PROVIDER_PROMPT` 环境变量 > 本机配置 >
+/// 默认脚本 kickoff（文档 06）。
+pub fn kickoff_prompt() -> String {
+    if let Ok(v) = std::env::var("JITA_PROVIDER_PROMPT") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    let path = harness_protocol::provider_config_path();
+    if path.exists() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(s) = toml::from_str::<harness_protocol::ProviderSettings>(&text) {
+                if s.enabled && !s.kickoff_prompt.trim().is_empty() {
+                    return s.kickoff_prompt;
+                }
+            }
+        }
+    }
+    "run scripted M0 loop".to_owned()
 }
 
 /// 构造 goose-providers 的 OpenAI-compatible Provider。
