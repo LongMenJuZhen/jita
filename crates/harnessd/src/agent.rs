@@ -24,6 +24,12 @@ pub struct M0Config {
     pub step_delay_ms: u64,
     /// M1：每次工具调用后打 git tree 检查点，把 `workspace = T` 写进同一批次
     pub checkpoints: bool,
+    /// M1：工具经 `podman exec` 在容器里执行
+    pub container: bool,
+    /// M1：经 CDP 导出浏览器登录状态，hash B 与 T 同批次写入
+    pub browser: bool,
+    /// 首次运行时导入的初始浏览器登录状态（验收用）
+    pub browser_seed: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]

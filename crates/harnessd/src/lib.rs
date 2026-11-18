@@ -9,7 +9,9 @@
 //! - 已有完成记录的意图绝不重做。
 
 pub mod agent;
+pub mod browser;
 pub mod checkpoint;
+pub mod container;
 pub mod gdk;
 pub mod recovery;
 pub mod replication;

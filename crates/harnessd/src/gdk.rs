@@ -36,7 +36,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{M0Config, log_path};
+use crate::browser::{BrowserManager, DEFAULT_POOL_KEY};
 use crate::checkpoint::Checkpointer;
+use crate::container::ContainerSession;
 use crate::recovery;
 use crate::session_log::{self, SessionLog};
 use crate::tools::{Tool as _, WriteFileTool};
@@ -72,6 +74,10 @@ pub struct HarnessRuntime {
     pub workspace: PathBuf,
     /// M1 起启用：每次工具调用后打 git tree 检查点
     pub checkpointer: Option<Checkpointer>,
+    /// M1：工具经 podman exec 在容器里执行
+    pub container: Option<ContainerSession>,
+    /// M1：经 CDP 导出/导入浏览器登录状态
+    pub browser: Option<BrowserManager>,
 }
 
 #[async_trait]
@@ -206,9 +212,24 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
         }
 
         // 内部操作：覆盖写幂等，被打断后重做没有代价。
-        let out = WriteFileTool
-            .execute(&args, &self.runtime.workspace)
-            .map_err(|e| ErrorData::internal_error(format!("tool: {e}"), None))?;
+        // M1：工具经 `podman exec` 在容器里执行，而不是宿主机。
+        let out = match &self.runtime.container {
+            Some(c) => {
+                let path = args.get("path").and_then(Value::as_str).ok_or_else(|| {
+                    ErrorData::invalid_params("write_file: missing `path`", None)
+                })?;
+                let content = args.get("content").and_then(Value::as_str).ok_or_else(|| {
+                    ErrorData::invalid_params("write_file: missing `content`", None)
+                })?;
+                c.exec_write_file(path, content).map_err(|e| {
+                    ErrorData::internal_error(format!("container tool: {e}"), None)
+                })?;
+                json!({ "path": path, "bytes": content.len() })
+            }
+            None => WriteFileTool
+                .execute(&args, &self.runtime.workspace)
+                .map_err(|e| ErrorData::internal_error(format!("tool: {e}"), None))?,
+        };
 
         // 文档 02：工具返回后、结果提交之前打工作区快照，hash T 与结果
         // 写进同一个会话批次，一次落盘天然原子。
@@ -219,13 +240,20 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             ),
             None => None,
         };
+        // 文档 03：同一批次里再写浏览器状态 hash B（cookie 就是登录凭据）。
+        let browser_hash = match &self.runtime.browser {
+            Some(bm) => Some(bm.checkpoint().map_err(|e| {
+                ErrorData::internal_error(format!("browser checkpoint: {e}"), None)
+            })?),
+            None => None,
+        };
 
         {
             let mut log = self.runtime.log.lock().unwrap();
             log.append(RecordKind::ToolResult, json!({ "result": out }), |r| {
                 r.intent_key = Some(request_id.to_owned());
                 r.workspace = workspace_hash;
-                // 浏览器状态 hash B 走同一批次，M1 后续接 CDP 导出（docs/03）
+                r.browser = browser_hash;
             })
             .map_err(|e| ErrorData::internal_error(format!("result: {e}"), None))?;
         }
@@ -317,12 +345,35 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         }
     }
 
+    // M1：一个会话对应一个容器；kill -9 后重启复用同一个容器。
+    let container = if cfg.container {
+        let c = ContainerSession::new(&cfg.session_id, &cfg.workspace, &cfg.dir);
+        c.ensure()?;
+        Some(c)
+    } else {
+        None
+    };
+    let browser = match (&container, cfg.browser) {
+        (Some(c), true) => Some(BrowserManager::new(c.clone(), &cfg.dir, DEFAULT_POOL_KEY)?),
+        _ => None,
+    };
+
+    // 接管（文档 03）：解密状态文件并导入到 Chromium，登录状态不用重登。
+    if let (Some(bm), Some((_seq, b))) = (&browser, &plan.last_browser) {
+        bm.restore(b)?;
+    } else if let (Some(bm), Some(seed)) = (&browser, &cfg.browser_seed) {
+        let raw: Value = serde_json::from_slice(&std::fs::read(seed)?)?;
+        bm.import(&raw)?;
+    }
+
     let runtime = Arc::new(HarnessRuntime {
         log: Mutex::new(log),
         cache: Mutex::new(MessageCache::default()),
         log_path: path,
         workspace: cfg.workspace.clone(),
         checkpointer,
+        container,
+        browser,
     });
 
     // GDK 的 messages_since_kickoff 需要一个用户消息作为回合起点。

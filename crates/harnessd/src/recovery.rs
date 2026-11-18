@@ -15,6 +15,8 @@ pub struct RecoveryPlan {
     pub pending: Vec<Record>,
     /// 最近一条带 workspace hash 的检查点
     pub last_checkpoint: Option<(Seq, String)>,
+    /// 最近一条带浏览器状态 hash B 的记录（文档 03：B 与 T 同批次）
+    pub last_browser: Option<(Seq, String)>,
     /// 会话消息（用户 / assistant）
     pub messages: Vec<Record>,
 }
@@ -41,6 +43,7 @@ pub fn plan(records: &[Record]) -> Result<RecoveryPlan> {
     let mut intents: BTreeMap<String, Record> = BTreeMap::new();
     let mut completed = BTreeSet::new();
     let mut last_checkpoint = None;
+    let mut last_browser = None;
     let mut messages = Vec::new();
 
     for r in records {
@@ -57,10 +60,16 @@ pub fn plan(records: &[Record]) -> Result<RecoveryPlan> {
                 if let Some(t) = &r.workspace {
                     last_checkpoint = Some((r.seq, t.clone()));
                 }
+                if let Some(b) = &r.browser {
+                    last_browser = Some((r.seq, b.clone()));
+                }
             }
             RecordKind::Checkpoint => {
                 if let Some(t) = &r.workspace {
                     last_checkpoint = Some((r.seq, t.clone()));
+                }
+                if let Some(b) = &r.browser {
+                    last_browser = Some((r.seq, b.clone()));
                 }
             }
             RecordKind::UserMessage | RecordKind::AssistantMessage => messages.push(r.clone()),
@@ -78,6 +87,7 @@ pub fn plan(records: &[Record]) -> Result<RecoveryPlan> {
         completed,
         pending,
         last_checkpoint,
+        last_browser,
         messages,
     })
 }

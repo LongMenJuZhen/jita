@@ -23,3 +23,5 @@ goose-provider-types = { workspace = true }
 rmcp = { workspace = true }
 async-trait = { workspace = true }
 tokio-util = { workspace = true }
+age = { workspace = true }
+sha2 = { workspace = true }

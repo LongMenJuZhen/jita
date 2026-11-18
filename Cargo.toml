@@ -27,3 +27,5 @@ goose-provider-types = "=0.1.0-alpha.13"
 rmcp = { version = "=3.4.1", default-features = false, features = ["schemars", "server"] }
 async-trait = "0.1"
 tokio-util = { version = "0.7", features = ["compat"] }
+age = "=0.12.1"
+sha2 = "0.10"

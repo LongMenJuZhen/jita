@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use harness_protocol::RecordKind;
 use serde_json::{Value, json};
@@ -42,6 +42,15 @@ enum Command {
         /// M1：每次工具调用后打 git tree 检查点并写入 workspace hash
         #[arg(long, default_value_t = false)]
         checkpoints: bool,
+        /// M1：工具经 podman exec 在容器里执行
+        #[arg(long, default_value_t = false)]
+        container: bool,
+        /// M1：经 CDP 导出浏览器登录状态（cookie/localStorage/标签页）
+        #[arg(long, default_value_t = false)]
+        browser: bool,
+        /// 首次运行导入的初始登录状态 JSON（验收用）
+        #[arg(long)]
+        browser_seed: Option<PathBuf>,
     },
     /// 重放会话日志并输出 JSON 摘要（验收测试用）
     Replay {
@@ -52,6 +61,24 @@ enum Command {
     },
     /// 校验工作区与最近检查点是否一致（M1 验收用）
     Verify {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// 校验浏览器登录状态与会话日志里的 hash B 一致（M1 验收用）
+    BrowserVerify {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// 从加密状态文件把登录状态导入容器里的 Chromium（接管语义，M1 验收用）
+    BrowserRestore {
         #[arg(long)]
         session: String,
         #[arg(long)]
@@ -85,6 +112,9 @@ fn main() -> Result<()> {
                 steps,
                 step_delay_ms,
                 checkpoints: false,
+                container: false,
+                browser: false,
+                browser_seed: None,
             })?;
             println!(
                 "{}",
@@ -104,6 +134,9 @@ fn main() -> Result<()> {
             steps,
             step_delay_ms,
             checkpoints,
+            container,
+            browser,
+            browser_seed,
         } => {
             let report = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -115,6 +148,9 @@ fn main() -> Result<()> {
                     steps,
                     step_delay_ms,
                     checkpoints,
+                    container,
+                    browser,
+                    browser_seed,
                 }))?;
             println!(
                 "{}",
@@ -150,6 +186,7 @@ fn main() -> Result<()> {
                     "intents": intents,
                     "results": results,
                     "checkpoints": rp.records.iter().filter(|r| r.workspace.is_some()).count(),
+                    "browser_checkpoints": rp.records.iter().filter(|r| r.browser.is_some()).count(),
                     "last_workspace": rp.records.iter().rev().find_map(|r| r.workspace.clone()),
                     "last_browser": rp.records.iter().rev().find_map(|r| r.browser.clone()),
                 })
@@ -172,6 +209,63 @@ fn main() -> Result<()> {
                     "current_workspace": current,
                     "last_checkpoint": last,
                     "matches": last.as_deref() == Some(current.as_str()),
+                })
+            );
+        }
+        Command::BrowserVerify {
+            session,
+            dir,
+            workspace,
+        } => {
+            use harnessd::browser::{BrowserManager, DEFAULT_POOL_KEY};
+            use harnessd::container::ContainerSession;
+            let c = ContainerSession::new(&session, &workspace, &dir);
+            c.ensure()?;
+            let bm = BrowserManager::new(c, &dir, DEFAULT_POOL_KEY)?;
+            let rp =
+                harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            let b = rp
+                .records
+                .iter()
+                .rev()
+                .find_map(|r| r.browser.clone())
+                .context("会话日志里没有浏览器检查点 B")?;
+            let stored = bm.read_encrypted(&b)?;
+            let matches = bm.verify(&b)?;
+            println!(
+                "{}",
+                json!({
+                    "browser_hash": b,
+                    "matches_current_browser": matches,
+                    "summary": BrowserManager::summary(&stored),
+                })
+            );
+        }
+        Command::BrowserRestore {
+            session,
+            dir,
+            workspace,
+        } => {
+            use harnessd::browser::{BrowserManager, DEFAULT_POOL_KEY};
+            use harnessd::container::ContainerSession;
+            let c = ContainerSession::new(&session, &workspace, &dir);
+            c.ensure()?;
+            let bm = BrowserManager::new(c, &dir, DEFAULT_POOL_KEY)?;
+            let rp =
+                harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            let b = rp
+                .records
+                .iter()
+                .rev()
+                .find_map(|r| r.browser.clone())
+                .context("会话日志里没有浏览器检查点 B")?;
+            let state = bm.restore(&b)?;
+            println!(
+                "{}",
+                json!({
+                    "restored_browser_hash": b,
+                    "matches_current_browser": bm.verify(&b)?,
+                    "summary": BrowserManager::summary(&state),
                 })
             );
         }
