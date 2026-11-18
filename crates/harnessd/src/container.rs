@@ -48,6 +48,11 @@ impl ContainerSession {
             include_str!("../assets/app-server.js"),
         )?;
 
+        // docs/04：工作区里有 .harness/env.toml 时按 digest 锁定 + 只读根 + 资源上限启动。
+        if let Some(config) = crate::env::EnvConfig::load_if_exists(&self.workspace)? {
+            return self.ensure_with_env(&config);
+        }
+
         let exists = Command::new("podman")
             .args(["container", "exists", &self.name])
             .status()
@@ -104,6 +109,52 @@ impl ContainerSession {
             }
         }
         self.wait_cdp()
+    }
+
+    /// 按 env.toml 启动：只读根 + /tmp tmpfs + /workspace /cache 挂载 + 资源上限，
+    /// 镜像按 digest 锁定。此模式不启动 Chromium（环境验收不需要浏览器）。
+    fn ensure_with_env(&self, config: &crate::env::EnvConfig) -> Result<()> {
+        let exists = Command::new("podman")
+            .args(["container", "exists", &self.name])
+            .status()?
+            .success();
+        if exists {
+            let out = Command::new("podman")
+                .args(["inspect", "-f", "{{.State.Running}}", &self.name])
+                .output()?;
+            if String::from_utf8_lossy(&out.stdout).trim() != "true" {
+                let started = Command::new("podman")
+                    .args(["start", &self.name])
+                    .output()?;
+                if !started.status.success() {
+                    bail!(
+                        "podman start {} 失败: {}",
+                        self.name,
+                        String::from_utf8_lossy(&started.stderr)
+                    );
+                }
+            }
+            return Ok(());
+        }
+
+        let cache = self
+            .session_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("cache");
+        std::fs::create_dir_all(&cache)?;
+        let args = config.run_args(&self.name, &self.workspace, &cache, &self.session_dir)?;
+        let run = Command::new("podman")
+            .args(&args)
+            .output()
+            .with_context(|| format!("podman 按 env.toml 启动 {}", self.name))?;
+        if !run.status.success() {
+            bail!(
+                "podman 按 env.toml 启动失败: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        Ok(())
     }
 
     pub fn wait_cdp(&self) -> Result<()> {
@@ -174,6 +225,11 @@ impl ContainerSession {
     }
 
     pub fn remove(&self) {
+        // 先 SIGKILL 再 rm，避免 `sleep` 类主进程不响应 SIGTERM 时
+        // podman rm -f 白等 10 秒。
+        let _ = Command::new("podman")
+            .args(["kill", "-s", "KILL", &self.name])
+            .status();
         let _ = Command::new("podman")
             .args(["rm", "-f", &self.name])
             .status();

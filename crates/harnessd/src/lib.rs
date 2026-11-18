@@ -13,6 +13,7 @@ pub mod browser;
 pub mod checkpoint;
 pub mod container;
 pub mod crypto;
+pub mod env;
 pub mod gdk;
 pub mod iroh_repl;
 pub mod provider;

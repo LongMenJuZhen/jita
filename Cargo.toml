@@ -27,6 +27,7 @@ tokio = { version = "1", features = ["full"] }
 goose-agent = "=0.1.0-alpha.13"
 goose-providers = "=0.1.0-alpha.13"
 rustls = { version = "0.23", features = ["ring"] }
+toml = "0.8"
 goose-provider-types = "=0.1.0-alpha.13"
 rmcp = { version = "=3.4.1", default-features = false, features = ["schemars", "server"] }
 async-trait = "0.1"
