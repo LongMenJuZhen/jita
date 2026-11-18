@@ -16,6 +16,7 @@ pub mod crypto;
 pub mod env;
 pub mod gdk;
 pub mod iroh_repl;
+pub mod local_models;
 pub mod provider;
 pub mod recovery;
 pub mod replication;

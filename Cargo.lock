@@ -1849,8 +1849,13 @@ dependencies = [
 name = "harness-client"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "egui",
  "harness-protocol",
+ "iroh",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

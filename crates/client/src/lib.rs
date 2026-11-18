@@ -5,20 +5,22 @@
 //! Cloudflare。egui 界面、通知与浏览器画面串流留到 M5 实现；这里先落地
 //! 「指令收件箱 + requestId 去重」这一正确性核心。
 
+pub mod node;
 pub mod ui;
 
 use harness_protocol::Seq;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 客户端指令；`request_id` 用于 driver 侧去重（重发不会重复执行）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientCommand {
     pub request_id: String,
     pub session_id: String,
     pub kind: CommandKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommandKind {
     Message(String),
     StopTurn,
@@ -27,7 +29,7 @@ pub enum CommandKind {
 }
 
 /// 所有节点都离线时，客户端只能看到会话列表和各节点最后上报的 seq。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub session_id: String,
     pub last_seq: Seq,

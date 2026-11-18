@@ -9,3 +9,8 @@ license.workspace = true
 [dependencies]
 harness-protocol = { workspace = true }
 egui = "0.37.0"
+iroh = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
