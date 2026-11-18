@@ -18,7 +18,7 @@
 //! 替补后都不会重复 push / 重复发消息。
 
 use anyhow::{Context, Result, bail};
-use harness_client::{Notification, NotificationKind};
+use harness_protocol::{Notification, NotificationKind};
 use harness_protocol::{Epoch, Record, RecordKind, Seq, SideEffectClass};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

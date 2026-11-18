@@ -6,7 +6,7 @@
 //! 本地传输；接 Cloudflare DO / iroh 时语义不变。
 
 use anyhow::{Context, Result};
-use harness_coordinator::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
+use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
 use harness_protocol::{RecordKind, SideEffectClass};
 use harnessd::{
     agent::log_path,

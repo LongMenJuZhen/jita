@@ -2,6 +2,9 @@
 resolver = "3"
 members = [
     "crates/protocol",
+    "crates/arbiter",
+    "crates/core",
+    "crates/svc-session",
     "crates/harnessd",
     "crates/coordinator",
     "crates/coordinator-worker",
@@ -15,6 +18,9 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 harness-protocol = { path = "crates/protocol" }
+harness-arbiter = { path = "crates/arbiter" }
+harness-core = { path = "crates/core" }
+harness-session = { path = "crates/svc-session" }
 harness-coordinator = { path = "crates/coordinator" }
 harness-client = { path = "crates/client" }
 serde = { version = "1", features = ["derive"] }

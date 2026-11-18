@@ -171,7 +171,7 @@ impl StandbyReplicator {
     pub fn new(sync_dir: &Path, session_id: &str, dir: &Path, workspace: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let checkpointer = Checkpointer::new(workspace, dir)?;
-        let log_path = crate::agent::log_path(dir, session_id);
+        let log_path = crate::log_path(dir, session_id);
         // 已应用进度从自己的日志推断，重连后从断点续传
         let rp = if log_path.exists() {
             session_log::replay(&log_path)?
@@ -336,7 +336,7 @@ mod tests {
         let standby_ws = root.join("standby-ws");
         std::fs::create_dir_all(&driver_ws).unwrap();
         let cp = Checkpointer::new(&driver_ws, &driver_dir).unwrap();
-        let driver_log = crate::agent::log_path(&driver_dir, "s1");
+        let driver_log = crate::log_path(&driver_dir, "s1");
         let (mut log, _) = SessionLog::open(&driver_log, "s1", 0).unwrap();
 
         let mut drv = DriverReplicator::new(&sync_dir, "s1", &driver_ws).unwrap();
@@ -413,7 +413,7 @@ mod tests {
         let standby_ws = root.join("standby-ws");
         std::fs::create_dir_all(&driver_ws).unwrap();
         let _cp = Checkpointer::new(&driver_ws, &driver_dir).unwrap();
-        let driver_log = crate::agent::log_path(&driver_dir, "s1");
+        let driver_log = crate::log_path(&driver_dir, "s1");
         let (mut log, _) = SessionLog::open(&driver_log, "s1", 0).unwrap();
 
         // driver 持有 epoch 3 的租约

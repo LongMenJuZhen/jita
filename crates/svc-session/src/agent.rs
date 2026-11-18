@@ -8,12 +8,15 @@
 use anyhow::{Context, Result};
 use harness_protocol::{Record, RecordKind, SideEffectClass};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::recovery::{self, RedoDecision};
-use crate::session_log::SessionLog;
-use crate::tools;
+use harness_core::recovery::{self, RedoDecision};
+use harness_core::session_log::SessionLog;
+use harness_core::tools;
+
+// 会话日志路径属于框架核心，重导出以保持 `harness_session::agent::log_path` 兼容。
+pub use harness_core::log_path;
 
 #[derive(Debug, Clone)]
 pub struct M0Config {
@@ -43,16 +46,14 @@ pub struct RunReport {
     pub final_seq: u64,
 }
 
-pub fn log_path(dir: &Path, session_id: &str) -> PathBuf {
-    dir.join(format!("{session_id}.hlog"))
-}
-
 pub fn run_m0(cfg: &M0Config) -> Result<RunReport> {
     std::fs::create_dir_all(&cfg.workspace)?;
+    // 单机本地仲裁：不配置 Cloudflare 也能跑，epoch 由内置仲裁者分配。
+    let epoch = crate::single_device::local_epoch(&cfg.dir, &cfg.session_id)?;
     let (mut log, rp) = SessionLog::open(
         &log_path(&cfg.dir, &cfg.session_id),
         &cfg.session_id,
-        0,
+        epoch,
     )?;
     let plan = recovery::plan(&rp.records)?;
     // completed 会随本轮 redo / 执行实时更新；只用启动时的快照会让刚重做过的
@@ -78,15 +79,15 @@ pub fn run_m0(cfg: &M0Config) -> Result<RunReport> {
             RedoDecision::VerifyRemote | RedoDecision::AskUser => {
                 // 文档 02：可核对的先查远端幂等键再决定；不可核对的不自动重做，
                 // 写待确认指令并通知客户端让人决定。
-                let remote = crate::side_effect::RemoteState::for_dir(&cfg.dir);
-                let outcome = crate::side_effect::recover_external(
+                let remote = harness_core::side_effect::RemoteState::for_dir(&cfg.dir);
+                let outcome = harness_core::side_effect::recover_external(
                     &mut log,
                     intent,
                     &remote,
                     &cfg.session_id,
                 )?;
                 if let Some(notification) = outcome.notification() {
-                    crate::side_effect::append_notification(&cfg.dir, notification)?;
+                    harness_core::side_effect::append_notification(&cfg.dir, notification)?;
                 }
                 if let Some(k) = &intent.intent_key {
                     completed.insert(k.clone());

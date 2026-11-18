@@ -78,37 +78,8 @@ impl CommandInbox {
 }
 
 /// 需要用户关注的通知事件（文档 05「通知」：正文只写事件类型，不带会话内容）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NotificationKind {
-    AgentQuestion,
-    ApprovalNeeded,
-    TaskDone,
-    TaskFailed,
-    Failover { from: String, to: String },
-    JoinRequest,
-    BrowserLoginNeeded,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Notification {
-    pub session_id: String,
-    pub kind: NotificationKind,
-}
-
-impl Notification {
-    /// 通知正文只写事件类型，不带会话内容。
-    pub fn body(&self) -> &'static str {
-        match self.kind {
-            NotificationKind::AgentQuestion => "agent 提问",
-            NotificationKind::ApprovalNeeded => "等待批准",
-            NotificationKind::TaskDone => "任务完成",
-            NotificationKind::TaskFailed => "任务失败",
-            NotificationKind::Failover { .. } => "发生替补",
-            NotificationKind::JoinRequest => "有新节点申请入池",
-            NotificationKind::BrowserLoginNeeded => "浏览器需要人工登录",
-        }
-    }
-}
+// 通知类型属于协议层（框架核心也要发通知），从 protocol 重导出。
+pub use harness_protocol::{Notification, NotificationKind};
 
 #[cfg(test)]
 mod tests {

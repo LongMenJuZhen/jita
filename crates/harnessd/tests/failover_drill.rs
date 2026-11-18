@@ -13,7 +13,7 @@
 //! 登录状态跨 Chromium 重启的「不用重登」由 tests/checkpoint.rs 单独验收。
 
 use anyhow::Result;
-use harness_coordinator::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
+use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
 use harness_protocol::{Record, RecordKind, encode_frame};
 use harnessd::{
     agent::log_path,

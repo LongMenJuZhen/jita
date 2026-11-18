@@ -18,7 +18,10 @@ use goose_provider_types::{
     conversation::{Conversation, message::Message},
     model::ModelConfig,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 pub struct ProviderConfig {
     pub base_url: String,
@@ -80,7 +83,9 @@ pub struct ProviderInference {
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
     pub system_prompt: String,
+    /// 最多推理多少次（防小模型不调用工具时空转死循环）。
     pub steps: usize,
+    calls: AtomicUsize,
 }
 
 impl ProviderInference {
@@ -90,17 +95,9 @@ impl ProviderInference {
             model: ModelConfig::new(cfg.model.clone()),
             system_prompt: cfg.system_prompt.clone(),
             steps,
+            calls: AtomicUsize::new(0),
         })
     }
-}
-
-fn tool_request_count(conversation: &Conversation) -> usize {
-    conversation
-        .messages()
-        .iter()
-        .flat_map(|m| &m.content)
-        .filter(|c| c.as_tool_request().is_some())
-        .count()
 }
 
 #[async_trait]
@@ -112,8 +109,8 @@ impl Operation<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
 
 #[async_trait]
 impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInference {
-    fn applies(&self, conversation: &Conversation) -> bool {
-        tool_request_count(conversation) < self.steps
+    fn applies(&self, _conversation: &Conversation) -> bool {
+        self.calls.load(Ordering::SeqCst) < self.steps
     }
 
     async fn infer(
@@ -123,6 +120,7 @@ impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
         input: InferenceInput,
         _emit: &Emitter,
     ) -> Result<OperationResult<ConversationEffect>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let messages: Vec<Message> = conversation
             .messages()
             .iter()

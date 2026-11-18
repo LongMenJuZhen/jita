@@ -7,7 +7,7 @@
 //! **网络层的真实隔离与断链**，而非仅进程退出。
 
 use anyhow::{Context, Result, bail};
-use harness_coordinator::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
+use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

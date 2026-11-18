@@ -8,30 +8,20 @@ license.workspace = true
 name = "harnessd"
 path = "src/main.rs"
 
+# 文档 01/10：harnessd 是节点守护进程二进制，组装「框架核心 + 本地仲裁 + 各服务」。
+# goose 只在 harness-session 里；框架核心 harness-core 不依赖它。
 [dependencies]
 harness-protocol = { workspace = true }
-harness-coordinator = { workspace = true }
+harness-arbiter = { workspace = true }
+harness-core = { workspace = true }
+harness-session = { workspace = true }
 harness-client = { workspace = true }
 anyhow = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-crc32fast = { workspace = true }
-thiserror = { workspace = true }
-tokio = { workspace = true }
 clap = { version = "4", features = ["derive"] }
-goose-agent = { workspace = true }
-goose-providers = { workspace = true }
-rustls = { workspace = true }
-toml = { workspace = true }
-goose-provider-types = { workspace = true }
-rmcp = { workspace = true }
-async-trait = { workspace = true }
-tokio-util = { workspace = true }
-age = { workspace = true }
-sha2 = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+harness-protocol = { workspace = true }
+harness-arbiter = { workspace = true }
 iroh = { workspace = true }
-ed25519-dalek = { workspace = true }
-x25519-dalek = { workspace = true }
-rand_core = { workspace = true }
-chacha20poly1305 = { workspace = true }
-hkdf = { workspace = true }

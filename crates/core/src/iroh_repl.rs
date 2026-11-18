@@ -76,7 +76,7 @@ pub async fn send_all(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::log_path;
+    use crate::log_path;
     use crate::checkpoint::Checkpointer;
     use crate::replication::{StandbyReplicator, build_batch};
     use crate::session_log::SessionLog;

@@ -83,6 +83,11 @@ fn gdk_state_machine_survives_100_kills() -> Result<()> {
         }
         child.wait()?;
 
+        // 进程可能在打开会话日志之前就被 kill（还没提交任何记录）：此时
+        // 日志文件尚不存在，等价于空日志，继续下一次重启。
+        if !dir.join(format!("{session}.hlog")).exists() {
+            continue;
+        }
         let v = replay(&dir_s, session)?;
         assert_eq!(v["chain_valid"], true, "kill #{i}: 日志链损坏");
         if !v["truncated_at"].is_null() {

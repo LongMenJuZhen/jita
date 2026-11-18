@@ -110,7 +110,7 @@ fn git_wrapper_writes_intent_and_completion_over_unix_socket() -> Result<()> {
 
     // 真实跑 assets/harness-wrapper.js（Node 薄包装），/bin/true 冒充真实 git
     let status = Command::new("node")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/harness-wrapper.js"))
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../core/assets/harness-wrapper.js"))
         .args(["push", "origin", "main"])
         .env("HARNESS_WRAP_AS", "git")
         .env("HARNESS_REAL_GIT", "/bin/true")
@@ -140,7 +140,7 @@ fn git_wrapper_writes_intent_and_completion_over_unix_socket() -> Result<()> {
     // 内部子命令（git status）直接透传，不写意图记录
     let before = log.lock().unwrap().records().len();
     let _ = Command::new("node")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/harness-wrapper.js"))
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../core/assets/harness-wrapper.js"))
         .args(["status", "--short"])
         .env("HARNESS_WRAP_AS", "git")
         .env("HARNESS_REAL_GIT", "/bin/true")

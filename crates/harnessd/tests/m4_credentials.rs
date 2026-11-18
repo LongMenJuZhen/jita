@@ -7,7 +7,7 @@
 //! - **吊销后旧 DEK 立即失效**（新 DEK 只为剩余节点重包装、凭据重新加密）。
 
 use anyhow::Result;
-use harness_coordinator::PoolRegistry;
+use harness_arbiter::PoolRegistry;
 use harnessd::crypto::{NodeIdentity, PoolKeyring};
 
 #[test]

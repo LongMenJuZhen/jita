@@ -36,12 +36,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{M0Config, log_path};
-use crate::browser::{BrowserManager, DEFAULT_POOL_KEY};
-use crate::checkpoint::Checkpointer;
-use crate::container::ContainerSession;
-use crate::recovery;
-use crate::session_log::{self, SessionLog};
-use crate::tools::{Tool as _, WriteFileTool};
+use harness_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
+use harness_core::checkpoint::Checkpointer;
+use harness_core::container::ContainerSession;
+use harness_core::recovery;
+use harness_core::session_log::{self, SessionLog};
+use harness_core::tools::{Tool as _, WriteFileTool};
 
 /// GDK 的 `MachineSession`：会话状态完全来自日志重放。
 pub struct HarnessSession {
@@ -264,7 +264,7 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 .log_path
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."));
-            let remote = crate::side_effect::RemoteState::for_dir(dir);
+            let remote = harness_core::side_effect::RemoteState::for_dir(dir);
             let op = if tool_name == "external_push" { "push" } else { "message" };
             remote.execute(op, &idempotency_key).map_err(|e| {
                 ErrorData::internal_error(format!("external side effect: {e}"), None)
@@ -390,7 +390,8 @@ pub struct GdkReport {
 pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     std::fs::create_dir_all(&cfg.workspace)?;
     let path = log_path(&cfg.dir, &cfg.session_id);
-    let (log, rp) = SessionLog::open(&path, &cfg.session_id, 0)?;
+    let epoch = crate::single_device::local_epoch(&cfg.dir, &cfg.session_id)?;
+    let (log, rp) = SessionLog::open(&path, &cfg.session_id, epoch)?;
     let recovered_records = rp.records.len();
     let plan = recovery::plan(&rp.records)?;
 
@@ -440,12 +441,16 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     });
 
     // GDK 的 messages_since_kickoff 需要一个用户消息作为回合起点。
+    // `--provider` 时可用 JITA_PROVIDER_PROMPT 指定真实任务，避免小模型被
+    // 默认 kickoff 文本带偏（默认保持脚本模式不变）。
     if !rp
         .records
         .iter()
         .any(|r| r.kind == RecordKind::UserMessage)
     {
-        let kickoff = Message::user().with_text("run scripted M0 loop");
+        let kickoff_text = std::env::var("JITA_PROVIDER_PROMPT")
+            .unwrap_or_else(|_| "run scripted M0 loop".to_owned());
+        let kickoff = Message::user().with_text(kickoff_text);
         runtime.log.lock().unwrap().append(
             RecordKind::UserMessage,
             serde_json::to_value(&kickoff)?,

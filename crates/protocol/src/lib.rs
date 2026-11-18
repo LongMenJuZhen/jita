@@ -11,6 +11,38 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 客户端通知（文档 05）：正文只写事件类型，不带会话内容。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationKind {
+    AgentQuestion,
+    ApprovalNeeded,
+    TaskDone,
+    TaskFailed,
+    Failover { from: String, to: String },
+    JoinRequest,
+    BrowserLoginNeeded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub session_id: String,
+    pub kind: NotificationKind,
+}
+
+impl Notification {
+    pub fn body(&self) -> &'static str {
+        match self.kind {
+            NotificationKind::AgentQuestion => "agent 提问",
+            NotificationKind::ApprovalNeeded => "等待批准",
+            NotificationKind::TaskDone => "任务完成",
+            NotificationKind::TaskFailed => "任务失败",
+            NotificationKind::Failover { .. } => "发生替补",
+            NotificationKind::JoinRequest => "有新节点申请入池",
+            NotificationKind::BrowserLoginNeeded => "浏览器需要人工登录",
+        }
+    }
+}
+
 pub const MAGIC: &[u8; 8] = b"HARNESS1";
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 

@@ -24,14 +24,15 @@
 
 ## 建议的仓库结构
 
-Cargo workspace，按组件分 crate，例如：
+Cargo workspace 当前实际的 crate 划分（与设计一致）：
 
-- `crates/protocol`：节点、仲裁者、客户端共用的协议类型（不能依赖 tokio，要能编译到 WASM）。
-- `crates/arbiter`：仲裁逻辑（租约状态机、epoch、名册），不依赖运行时，要能编译到 WASM。
-- `crates/core`：框架核心（名册、租约客户端、复制、放置、路由、容器、凭据），不依赖 goose。
-- `crates/svc-session`：agent 会话服务（会话日志、goose-agent、工具、快照与还原、浏览器状态）。
-- `crates/harnessd`：节点守护进程二进制，组装 core、arbiter（单机时）和各服务。
-- `crates/coordinator`：Cloudflare Workers + Durable Objects，包装 arbiter。
-- `crates/client`：原生客户端。
+- `crates/protocol`：节点、仲裁者、客户端共用的协议类型（不能依赖 tokio，要能编译到 WASM）；也放客户端通知类型。
+- `crates/arbiter`：仲裁逻辑（租约状态机、epoch、名册、`LocalArbiter` 单机本地仲裁 + SQLite），不依赖运行时，编进 harnessd（单机）和 coordinator（WASM）。
+- `crates/core`：框架核心（会话日志、恢复、复制、容器、环境、凭据、浏览器状态、外部副作用闸门、端侧模型），**不依赖 goose**。
+- `crates/svc-session`：agent 会话服务（`goose-agent` / `goose-providers` / 模型客户端）。
+- `crates/harnessd`：节点守护进程二进制，组装 core、arbiter 与 svc-session；`src/lib.rs` 只做重导出，保持 `harnessd::*` 路径兼容。
+- `crates/coordinator`：`harness-arbiter` 的兼容重导出层。
+- `crates/coordinator-worker`：Cloudflare Workers + Durable Objects，包装 arbiter 编译成 WASM。
+- `crates/client`：原生客户端（egui + wgpu）、iroh 直连。
 
 具体划分可以调整，调整后同步更新本文件。

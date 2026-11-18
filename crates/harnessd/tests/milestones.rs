@@ -1,5 +1,9 @@
 //! docs/07 里程碑门槛的自动化索引：确认每个门槛都有可运行的验收命令，
 //! 且命令指向的测试文件真实存在。`scripts/verify-milestones.sh` 是入口。
+//!
+//! 新设计（PR #4）：MVP 只有 M0-M5；统一模型服务/显存调度在「MVP 之后」，
+//! 因此脚本不再单列 M6 门槛。M0 新增「本地小模型跑通简单任务」，
+//! M1 新增「单机版：不配置 Cloudflare + 断网仍可用」。
 
 use anyhow::Result;
 use std::path::Path;
@@ -8,37 +12,57 @@ use std::path::Path;
 fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
     let doc = include_str!("../../../docs/07-milestones.md");
     let script = include_str!("../../../scripts/verify-milestones.sh");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
+    // 新设计的关键约束必须在文档里（对齐 origin/main 的新设计）
+    for phrase in [
+        "完整可用的单机版",
+        "本机的 Ollama",
+        "框架核心和 agent 会话服务分成不同 crate",
+        "不配置 Cloudflare、拔掉网线时",
+        "MVP 之后",
+    ] {
+        assert!(doc.contains(phrase), "docs/07 缺少新设计约束：{phrase}");
+    }
+
+    // 每个里程碑：脚本里有命令 + 验收测试文件真实存在
     let gates = [
-        ("M0", "随机 `kill -9` 100 次", "crates/harnessd/tests/failover.rs"),
-        ("M1", "随机 kill 100 次", "crates/harnessd/tests/checkpoint.rs"),
-        ("M2", "逐字节一致", "crates/harnessd/tests/local_models.rs"),
-        ("M3", "30 秒内", "crates/harnessd/tests/netns_failover.rs"),
-        ("M4", "未批准节点拿不到密钥", "crates/harnessd/tests/m4_credentials.rs"),
-        ("M5", "原生客户端界面", "crates/client/tests/window.rs"),
+        ("M0", "crates/harnessd/tests/failover.rs"),
+        ("M0", "crates/harnessd/tests/local_llm.rs"),
+        ("M1", "crates/harnessd/tests/checkpoint.rs"),
+        ("M1", "crates/harnessd/tests/single_device.rs"),
+        ("M2", "crates/harnessd/tests/local_models.rs"),
+        ("M3", "crates/harnessd/tests/netns_failover.rs"),
+        ("M4", "crates/harnessd/tests/m4_credentials.rs"),
+        ("M5", "crates/client/tests/window.rs"),
     ];
-
-    for (gate, phrase, test_file) in gates {
-        assert!(
-            doc.contains(gate),
-            "docs/07 缺少里程碑 {gate}"
-        );
+    for (gate, test_file) in gates {
+        assert!(doc.contains(gate), "docs/07 缺少里程碑 {gate}");
         assert!(
             script.contains(&format!("[{gate}]=")),
             "verify-milestones.sh 缺少 {gate} 的可运行命令"
         );
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(
             root.join(test_file).exists(),
             "{gate} 的验收测试文件 {test_file} 不存在"
         );
-        // 门槛描述里的关键短语必须在脚本的 DESC 中出现
-        assert!(
-            script.contains(gate),
-            "{gate} 映射不完整"
-        );
-        let _ = phrase;
     }
+
+    // 新门槛必须真的挂到脚本命令上（不是只写在 DESC 里）
+    for probe in ["--test local_llm", "--test single_device"] {
+        assert!(script.contains(probe), "脚本缺少新门槛命令 {probe}");
+    }
+    // 分层后框架核心的单元测试改由 harness-core 跑（不能还是 harnessd --lib）
+    assert!(
+        script.contains("-p harness-core --lib replication")
+            && script.contains("-p harness-core --lib iroh_repl"),
+        "M2 复制/iroh 单元测试应指向 harness-core（框架核心已剥离）"
+    );
+    // 新设计里 M6 不再是 MVP 里程碑
+    assert!(
+        !script.contains("[M6]="),
+        "新设计把统一模型服务放到 MVP 之后，不应再有 M6 门槛"
+    );
 
     // M3 的三条硬门槛在脚本里都对应到真实演练
     for probe in ["netns_failover", "failover_drill", "handover", "side_effect"] {
@@ -53,7 +77,7 @@ fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
     }
 
     eprintln!(
-        "docs/07 门槛索引通过：M0-M5 各有可自动运行的验收命令，\
+        "docs/07 门槛索引通过：M0-M5 各有可自动运行的验收命令（含新设计的单机断网/本地小模型门槛），\
          入口 scripts/verify-milestones.sh（list | <gate> | all）"
     );
     Ok(())

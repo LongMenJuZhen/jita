@@ -4,10 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# M3：Cloudflare Workers + Durable Objects（workers-rs 编译为 WASM）。
-# 这里实现 SessionDO 的租约仲裁语义（状态可序列化），便于本地故障注入；
-# 接 DO 时只需替换存储层，仲裁逻辑不变。
+# 文档 01/10：仲裁逻辑在 crates/arbiter（不依赖运行时）。
+# 这里保留兼容导出，coordinator-worker（WASM）依赖它拿到同一份仲裁代码。
 [dependencies]
-harness-protocol = { workspace = true }
-anyhow = { workspace = true }
-serde = { workspace = true }
+harness-arbiter = { workspace = true }
