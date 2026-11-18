@@ -19,6 +19,8 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 goose-agent = { workspace = true }
+goose-providers = { workspace = true }
+rustls = { workspace = true }
 goose-provider-types = { workspace = true }
 rmcp = { workspace = true }
 async-trait = { workspace = true }

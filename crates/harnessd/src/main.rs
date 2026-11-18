@@ -51,6 +51,9 @@ enum Command {
         /// 首次运行导入的初始登录状态 JSON（验收用）
         #[arg(long)]
         browser_seed: Option<PathBuf>,
+        /// 用 goose-providers 真实调用模型（JITA_PROVIDER_BASE_URL / _API_KEY / _MODEL）
+        #[arg(long, default_value_t = false)]
+        provider: bool,
     },
     /// 重放会话日志并输出 JSON 摘要（验收测试用）
     Replay {
@@ -115,6 +118,7 @@ fn main() -> Result<()> {
                 container: false,
                 browser: false,
                 browser_seed: None,
+                provider: false,
             })?;
             println!(
                 "{}",
@@ -137,6 +141,7 @@ fn main() -> Result<()> {
             container,
             browser,
             browser_seed,
+            provider,
         } => {
             let report = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -151,6 +156,7 @@ fn main() -> Result<()> {
                     container,
                     browser,
                     browser_seed,
+                    provider,
                 }))?;
             println!(
                 "{}",

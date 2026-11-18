@@ -397,12 +397,19 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
             }) as Arc<dyn ToolProvider<HarnessSession>>,
         ),
     );
-    let infer: Arc<dyn Inference<HarnessSession, ConversationEffect>> = Arc::new(
-        ScriptedInference {
+    // 默认脚本推理（确定性、无需凭据）；`--provider` 时换成
+    // goose-providers 的真实模型调用，模型返回的 tool_calls 由同一个
+    // ToolOperation 执行，会话日志格式不变。
+    let infer: Arc<dyn Inference<HarnessSession, ConversationEffect>> = if cfg.provider {
+        let pcfg = crate::provider::ProviderConfig::from_env()?
+            .context("--provider 需要设置 JITA_PROVIDER_BASE_URL")?;
+        Arc::new(crate::provider::ProviderInference::new(&pcfg, cfg.steps)?)
+    } else {
+        Arc::new(ScriptedInference {
             steps: cfg.steps,
             step_delay_ms: cfg.step_delay_ms,
-        },
-    );
+        })
+    };
     let steps = vec![Step::Operation(tool_op), Step::Inference(infer)];
 
     let cancel = CancellationToken::new();

@@ -15,6 +15,7 @@ pub mod container;
 pub mod crypto;
 pub mod gdk;
 pub mod iroh_repl;
+pub mod provider;
 pub mod recovery;
 pub mod replication;
 pub mod session_log;

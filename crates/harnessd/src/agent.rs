@@ -30,6 +30,8 @@ pub struct M0Config {
     pub browser: bool,
     /// 首次运行时导入的初始浏览器登录状态（验收用）
     pub browser_seed: Option<PathBuf>,
+    /// 用 goose-providers 的真实模型调用替代脚本推理（配置从 JITA_PROVIDER_* 读）
+    pub provider: bool,
 }
 
 #[derive(Debug, Clone, Default)]

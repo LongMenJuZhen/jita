@@ -24,6 +24,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 # 文档 01/08：GDK 锁定精确版本，升级前先跑 M0 的 kill 测试
 goose-agent = "=0.1.0-alpha.13"
+goose-providers = "=0.1.0-alpha.13"
+rustls = { version = "0.23", features = ["ring"] }
 goose-provider-types = "=0.1.0-alpha.13"
 rmcp = { version = "=3.4.1", default-features = false, features = ["schemars", "server"] }
 async-trait = "0.1"
