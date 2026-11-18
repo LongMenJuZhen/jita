@@ -13,6 +13,7 @@ pub mod browser;
 pub mod checkpoint;
 pub mod container;
 pub mod gdk;
+pub mod iroh_repl;
 pub mod recovery;
 pub mod replication;
 pub mod session_log;

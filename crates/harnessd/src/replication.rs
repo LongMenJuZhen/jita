@@ -37,7 +37,7 @@ pub struct Batch {
     pub snapshot_tar: Option<Vec<u8>>,
 }
 
-fn batch_path(sync_dir: &Path, seq: Seq) -> PathBuf {
+pub fn batch_path(sync_dir: &Path, seq: Seq) -> PathBuf {
     sync_dir.join(format!("{seq:012}.batch"))
 }
 
@@ -66,6 +66,50 @@ pub fn frame_ranges(log: &[u8]) -> Result<Vec<(usize, usize)>> {
     Ok(ranges)
 }
 
+/// 从 driver 日志里按 seq 构造一个复制批次（本地目录传输与 iroh 传输共用）。
+/// 快照用 `git archive` 内嵌进批次，保证「快照先于引用它的批次到达」。
+pub fn build_batch(
+    log_path: &Path,
+    seq: Seq,
+    session_id: &str,
+    workspace: &Path,
+) -> Result<Batch> {
+    let bytes = std::fs::read(log_path).context("读取 driver 日志")?;
+    let ranges = frame_ranges(&bytes)?;
+    if seq as usize >= ranges.len() {
+        bail!("seq {seq} 超出日志范围");
+    }
+    let (a, b) = ranges[seq as usize];
+    let frame = bytes[a..b].to_vec();
+    let record: Record = decode_frame(&frame)?;
+
+    let (workspace_tree, snapshot_tar) = match &record.workspace {
+        Some(tree) => {
+            let out = Command::new("git")
+                .args(["-C"])
+                .arg(workspace)
+                .args(["archive", tree])
+                .output()
+                .context("git archive")?;
+            if !out.status.success() {
+                bail!("git archive {tree} 失败: {}", String::from_utf8_lossy(&out.stderr));
+            }
+            (Some(tree.clone()), Some(out.stdout))
+        }
+        None => (None, None),
+    };
+
+    Ok(Batch {
+        session_id: session_id.to_owned(),
+        first_seq: seq,
+        last_seq: seq,
+        epoch: record.epoch,
+        frames: frame,
+        workspace_tree,
+        snapshot_tar,
+    })
+}
+
 /// driver 侧：把新记录导出成按 seq 编号的批次文件。
 pub struct DriverReplicator {
     pub sync_dir: PathBuf,
@@ -87,43 +131,14 @@ impl DriverReplicator {
 
     /// 推送到 `up_to_seq`（不含）为止，返回本次推送的批次数。
     pub fn push_up_to(&mut self, log_path: &Path, up_to_seq: Seq) -> Result<usize> {
-        let bytes = std::fs::read(log_path).context("读取 driver 日志")?;
-        let ranges = frame_ranges(&bytes)?;
+        let ranges = frame_ranges(&std::fs::read(log_path).context("读取 driver 日志")?)?;
         let mut pushed = 0;
         loop {
             let seq = self.last_sent.map(|s| s + 1).unwrap_or(0);
             if seq >= up_to_seq || seq as usize >= ranges.len() {
                 break;
             }
-            let (a, b) = ranges[seq as usize];
-            let frame = bytes[a..b].to_vec();
-            let record: Record = decode_frame(&frame)?;
-
-            let (workspace_tree, snapshot_tar) = match &record.workspace {
-                Some(tree) => {
-                    let out = Command::new("git")
-                        .args(["-C"])
-                        .arg(&self.workspace)
-                        .args(["archive", tree])
-                        .output()
-                        .context("git archive")?;
-                    if !out.status.success() {
-                        bail!("git archive {tree} 失败: {}", String::from_utf8_lossy(&out.stderr));
-                    }
-                    (Some(tree.clone()), Some(out.stdout))
-                }
-                None => (None, None),
-            };
-
-            let batch = Batch {
-                session_id: self.session_id.clone(),
-                first_seq: seq,
-                last_seq: seq,
-                epoch: record.epoch,
-                frames: frame,
-                workspace_tree,
-                snapshot_tar,
-            };
+            let batch = build_batch(log_path, seq, &self.session_id, &self.workspace)?;
             // 「先推快照，再推引用它的批次」：快照已内嵌在同一个批次里，
             // 热备应用时严格按先解包、再追加日志帧的顺序。
             std::fs::write(batch_path(&self.sync_dir, seq), serde_json::to_vec(&batch)?)?;
