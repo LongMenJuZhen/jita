@@ -188,6 +188,16 @@ fn env_toml_digest_lock_readonly_root_and_checkpoint_sync() -> Result<()> {
         "重建的镜像应包含新包声明: {}",
         String::from_utf8_lossy(&rebuilt.stderr)
     );
+    // 真实包安装：ripgrep 必须能在新镜像里直接运行（不只是写一行声明）
+    let installed = Command::new("podman")
+        .args(["run", "--rm", &change.new_image, "rg", "--version"])
+        .output()?;
+    assert!(
+        installed.status.success()
+            && String::from_utf8_lossy(&installed.stdout).contains("ripgrep"),
+        "env_add_package 应真的装好包: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
 
     // ---- 4. env.toml 随检查点同步 ----
     let checkpointer = Checkpointer::new(&workspace, &session_dir)?;

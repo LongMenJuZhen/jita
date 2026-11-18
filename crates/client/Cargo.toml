@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 harness-protocol = { workspace = true }
 egui = "0.37.0"
+eframe = "0.37.0"
 iroh = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }

@@ -3,12 +3,15 @@
 //! 走 `gdk-run --checkpoints --container --browser`：
 //! - 工具经 `podman exec` 在容器里执行（不是宿主机）；
 //! - 每次工具调用后用隐藏 index 打 git tree 检查点，`workspace = T` 与结果同批次；
-//! - 同时经真实 CDP 导出 cookie / localStorage / 标签页，用池密钥 age 加密成
-//!   状态文件（不进工作区、不进 git 快照），hash `B` 与 `T` 写进同一个批次；
-//! - 重启时从 `B` 解密并导入 Chromium，登录状态不用重登。
+//! - 同时经真实 CDP 导出 cookie / localStorage / IndexedDB / 标签页 +
+//!   `Page.startScreencast` 可用性元数据，用池密钥 age 加密成状态文件
+//!   （不进工作区、不进 git 快照），hash `B` 与 `T` 写进同一个批次；
+//! - 重启时从 `B` 解密并导入 Chromium（含 IndexedDB 异步回写），登录状态不用重登；
+//! - `screencast` 模式输出真实 PNG 帧，供 M5 客户端画面串流。
 //!
 //! 核对：100 次 SIGKILL 后日志链完好、每条完成记录都带 T 和 B、工作区与
-//! 最后检查点一致、浏览器登录状态与 B 一致、全新 Chromium 导入后无需重新登录。
+//! 最后检查点一致、浏览器登录状态（含 IndexedDB）与 B 一致、全新 Chromium
+//! 导入后无需重新登录、screencast 仍能输出合法 PNG 帧。
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -173,6 +176,14 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
             "httpOnly": false, "secure": false, "session": true, "sameSite": "Lax"
         }],
         "storage": {"http://127.0.0.1:8080": {"user": "alice", "theme": "dark"}},
+        // docs/03：登录状态还包括 IndexedDB，由页面内异步 JS 导出/导入
+        // 格式：origin -> 库名 -> { version, stores: { 表名: [[key, value], ...] } }
+        "indexeddb": {"http://127.0.0.1:8080": {
+            "auth": {
+                "version": 1,
+                "stores": {"session": [["user", "alice"], ["token", "idb-login-token"]]}
+            }
+        }},
         "tabs": ["http://127.0.0.1:8080/app"]
     });
     let seed_path = root.join("seed.json");
@@ -329,7 +340,15 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
     let s = &bv["summary"];
     assert!(s["cookies"].as_u64().unwrap() >= 1, "cookie 不能丢");
     assert!(s["storage_origins"].as_u64().unwrap() >= 1, "localStorage 不能丢");
+    assert!(
+        s["indexeddb_origins"].as_u64().unwrap() >= 1,
+        "IndexedDB 登录状态不能丢"
+    );
     assert!(s["tabs"].as_u64().unwrap() >= 1, "标签页不能丢");
+    assert_eq!(
+        s["screencast"]["available"], true,
+        "Page.startScreencast 画面串流应可用"
+    );
     assert!(
         s["cookies_plain"].to_string().contains("logged-in-token"),
         "登录 cookie 应保留"
@@ -337,6 +356,10 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
     assert!(
         s["storage_plain"].to_string().contains("alice"),
         "localStorage 里的登录用户应保留"
+    );
+    assert!(
+        s["indexeddb_plain"].to_string().contains("idb-login-token"),
+        "IndexedDB 里的登录 token 应保留"
     );
 
     // ---- 接管：全新 Chromium 导入加密状态后不用重新登录 ----
@@ -362,6 +385,51 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
         after["summary"]["storage_plain"], bv["summary"]["storage_plain"],
         "接管前后 localStorage 必须一致"
     );
+    assert_eq!(
+        after["summary"]["indexeddb_plain"], bv["summary"]["indexeddb_plain"],
+        "接管前后 IndexedDB 必须一致"
+    );
+    assert_eq!(
+        after["summary"]["screencast"], bv["summary"]["screencast"],
+        "接管前后 screencast 可用性必须一致"
+    );
+
+    // ---- M5 画面串流：接管后的新 Chromium 仍能输出真实 PNG 帧 ----
+    let frame_out = Command::new("podman")
+        .args([
+            "exec",
+            &container,
+            "node",
+            "/harness/cdp-tool.js",
+            "screencast",
+            "--port",
+            "9222",
+            "--file",
+            "/harness/frame.png",
+        ])
+        .output()?;
+    anyhow::ensure!(
+        frame_out.status.success(),
+        "screencast 失败: {}",
+        String::from_utf8_lossy(&frame_out.stderr)
+    );
+    let frame: Value = serde_json::from_slice(&frame_out.stdout)?;
+    assert_eq!(frame["png"], true, "应输出合法 PNG 帧");
+    assert!(frame["bytes"].as_u64().unwrap() > 0, "帧不应为空");
+    let magic = Command::new("podman")
+        .args([
+            "exec",
+            &container,
+            "node",
+            "-e",
+            "console.log(require('fs').readFileSync('/harness/frame.png').slice(0,8).toString('hex'))",
+        ])
+        .output()?;
+    assert_eq!(
+        String::from_utf8_lossy(&magic.stdout).trim(),
+        "89504e470d0a1a0a",
+        "写出的帧必须是 PNG"
+    );
 
     let intents = v["intents"].as_object().context("intents")?;
     let results = v["results"].as_object().context("results")?;
@@ -376,7 +444,8 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
         .output();
     eprintln!(
         "M1 完整验收通过：SIGKILL {killed}/100 次，{steps} 个 T + {steps} 个 B（同批次），\
-         工作区 tree={last_tree}，浏览器 B={}，容器执行 + CDP 登录状态跨全新 Chromium 恢复成功",
+         工作区 tree={last_tree}，浏览器 B={}，容器执行 + CDP 登录状态\
+         (cookie/localStorage/IndexedDB) 跨全新 Chromium 恢复成功，screencast PNG 帧可用",
         &last_browser[..12]
     );
     let _ = std::fs::remove_dir_all(&root);

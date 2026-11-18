@@ -57,6 +57,41 @@ impl BrowserManager {
         serde_json::from_slice(&out.stdout).context("解析 CDP 导出结果")
     }
 
+    /// IndexedDB 的 `getAllKeys/getAll` 顺序由底层实现决定，导入后可能与导出前
+    /// 不同；按 key 规范化，保证「内容没变 hash 就不变」。
+    fn canonical_indexeddb(value: &Value) -> Value {
+        let mut origins = Map::new();
+        if let Some(obj) = value.as_object() {
+            for (origin, dbs) in obj {
+                let mut dbs_out = Map::new();
+                if let Some(dbs_obj) = dbs.as_object() {
+                    for (db_name, info) in dbs_obj {
+                        let mut info_out = Map::new();
+                        if let Some(version) = info.get("version") {
+                            info_out.insert("version".to_owned(), version.clone());
+                        }
+                        let mut stores_out = Map::new();
+                        if let Some(stores) = info.get("stores").and_then(Value::as_object) {
+                            for (store, entries) in stores {
+                                let mut rows = entries.as_array().cloned().unwrap_or_default();
+                                rows.sort_by(|a, b| {
+                                    let ka = a.get(0).and_then(Value::as_str).unwrap_or("");
+                                    let kb = b.get(0).and_then(Value::as_str).unwrap_or("");
+                                    ka.cmp(kb)
+                                });
+                                stores_out.insert(store.clone(), Value::Array(rows));
+                            }
+                        }
+                        info_out.insert("stores".to_owned(), Value::Object(stores_out));
+                        dbs_out.insert(db_name.clone(), Value::Object(info_out));
+                    }
+                }
+                origins.insert(origin.clone(), Value::Object(dbs_out));
+            }
+        }
+        Value::Object(origins)
+    }
+
     /// 规范化：去掉 Chromium 补充的元数据字段，只保留登录状态本身，
     /// 保证「内容没变 hash 就不变」且导入后导出能得到同一个 B。
     pub fn normalize(raw: &Value) -> Value {
@@ -83,6 +118,18 @@ impl BrowserManager {
             .get("storage")
             .cloned()
             .unwrap_or_else(|| Value::Object(Map::new()));
+        // docs/03：登录状态还包括 IndexedDB；CDP 无导出 API，由容器内
+        // 页面内异步 JS 枚举后随状态一起导出/导入。
+        let indexeddb = raw
+            .get("indexeddb")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        // screencast 只取稳定的可用性/尺寸元数据（不含易变的帧字节），
+        // 保证「内容没变 hash 就不变」；实际 PNG 帧由独立 screencast 模式串流。
+        let screencast = raw
+            .get("screencast")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
         let mut tabs: Vec<Value> = raw
             .get("tabs")
             .and_then(Value::as_array)
@@ -93,6 +140,8 @@ impl BrowserManager {
             ("version".to_owned(), Value::from(1)),
             ("cookies".to_owned(), Value::Array(cookies)),
             ("storage".to_owned(), storage),
+            ("indexeddb".to_owned(), Self::canonical_indexeddb(&indexeddb)),
+            ("screencast".to_owned(), screencast),
             ("tabs".to_owned(), Value::Array(tabs)),
         ]))
     }
@@ -169,9 +218,15 @@ impl BrowserManager {
                 "storage_origins".to_owned(),
                 Value::from(n["storage"].as_object().map_or(0, Map::len)),
             ),
+            (
+                "indexeddb_origins".to_owned(),
+                Value::from(n["indexeddb"].as_object().map_or(0, Map::len)),
+            ),
+            ("screencast".to_owned(), n["screencast"].clone()),
             ("tabs".to_owned(), Value::from(n["tabs"].as_array().map_or(0, Vec::len))),
             ("cookies_plain".to_owned(), n["cookies"].clone()),
             ("storage_plain".to_owned(), n["storage"].clone()),
+            ("indexeddb_plain".to_owned(), n["indexeddb"].clone()),
             ("tabs_plain".to_owned(), n["tabs"].clone()),
         ]))
     }

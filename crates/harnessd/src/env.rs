@@ -213,9 +213,14 @@ fn rebuild_image(config: &EnvConfig, package: &str) -> Result<(String, String)> 
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
         .collect();
+    // 真实安装包：容器根文件系统只读，直接装会失败，所以重建镜像。
+    // 自动识别 apk（alpine）/ apt（debian、ubuntu 系），推理后端那层不要求 Rust。
     let dockerfile = format!(
-        "FROM {}\nRUN mkdir -p /opt/jita/packages && printf '%s\\n' '{safe}' >> /opt/jita/packages/installed.txt\n",
-        config.resolved_image()
+        "FROM {base}\n\
+         RUN mkdir -p /opt/jita/packages && printf '%s\\n' '{safe}' >> /opt/jita/packages/installed.txt\n\
+         RUN if command -v apk >/dev/null 2>&1; then apk add --no-cache '{safe}'; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends '{safe}' && rm -rf /var/lib/apt/lists/*; else echo 'no supported package manager' >&2; exit 1; fi\n",
+        base = config.resolved_image(),
+        safe = safe,
     );
     std::fs::write(build_dir.join("Dockerfile"), dockerfile)?;
     let tag = format!("localhost/jita-env:{}", &stamp.to_string()[..12.min(stamp.to_string().len())]);
