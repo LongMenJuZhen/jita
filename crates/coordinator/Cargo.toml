@@ -1,0 +1,13 @@
+[package]
+name = "harness-coordinator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# M3：Cloudflare Workers + Durable Objects（workers-rs 编译为 WASM）。
+# 这里实现 SessionDO 的租约仲裁语义（状态可序列化），便于本地故障注入；
+# 接 DO 时只需替换存储层，仲裁逻辑不变。
+[dependencies]
+harness-protocol = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }

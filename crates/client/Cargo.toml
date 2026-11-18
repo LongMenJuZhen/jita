@@ -1,0 +1,10 @@
+[package]
+name = "harness-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# M5：原生 Rust 桌面客户端（egui + wgpu），作为 iroh 节点直连 driver/热备。
+# 当前只放协议依赖与骨架，UI 与组网留到 M5。
+[dependencies]
+harness-protocol = { workspace = true }

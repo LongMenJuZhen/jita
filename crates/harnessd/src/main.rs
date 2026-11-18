@@ -1,0 +1,212 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use harness_protocol::RecordKind;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "harnessd", about = "Jita harness 节点守护进程")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// M0：单机 agent，跑一段确定性脚本（不依赖模型 API，便于故障注入）
+    M0Run {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        steps: usize,
+        #[arg(long, default_value_t = 0)]
+        step_delay_ms: u64,
+    },
+    /// M0（GDK 版）：用 goose-agent 的 StateMachine 驱动同一套会话日志
+    GdkRun {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        steps: usize,
+        #[arg(long, default_value_t = 0)]
+        step_delay_ms: u64,
+        /// M1：每次工具调用后打 git tree 检查点并写入 workspace hash
+        #[arg(long, default_value_t = false)]
+        checkpoints: bool,
+    },
+    /// 重放会话日志并输出 JSON 摘要（验收测试用）
+    Replay {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 校验工作区与最近检查点是否一致（M1 验收用）
+    Verify {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// TUI 骨架：把会话时间线渲染成文本（M0 的终端视图，后续换成 ratatui）
+    Tui {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::M0Run {
+            session,
+            dir,
+            workspace,
+            steps,
+            step_delay_ms,
+        } => {
+            let report = harnessd::run_m0(&harnessd::M0Config {
+                dir,
+                session_id: session,
+                workspace,
+                steps,
+                step_delay_ms,
+                checkpoints: false,
+            })?;
+            println!(
+                "{}",
+                json!({
+                    "recovered_records": report.recovered_records,
+                    "torn_tail": report.torn_tail,
+                    "redone": report.redone,
+                    "executed": report.executed,
+                    "final_seq": report.final_seq,
+                })
+            );
+        }
+        Command::GdkRun {
+            session,
+            dir,
+            workspace,
+            steps,
+            step_delay_ms,
+            checkpoints,
+        } => {
+            let report = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(harnessd::gdk::run_gdk(&harnessd::M0Config {
+                    dir,
+                    session_id: session,
+                    workspace,
+                    steps,
+                    step_delay_ms,
+                    checkpoints,
+                }))?;
+            println!(
+                "{}",
+                json!({
+                    "recovered_records": report.recovered_records,
+                    "final_seq": report.final_seq,
+                    "messages": report.messages,
+                    "tool_calls": report.tool_calls,
+                })
+            );
+        }
+        Command::Replay { session, dir } => {
+            let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            let mut intents: BTreeMap<String, usize> = BTreeMap::new();
+            let mut results: BTreeMap<String, usize> = BTreeMap::new();
+            for r in &rp.records {
+                let key = r.intent_key.clone().unwrap_or_default();
+                match r.kind {
+                    RecordKind::ToolIntent => *intents.entry(key).or_default() += 1,
+                    RecordKind::ToolResult => *results.entry(key).or_default() += 1,
+                    _ => {}
+                }
+            }
+            println!(
+                "{}",
+                json!({
+                    "records": rp.records.len(),
+                    "valid_len": rp.valid_len,
+                    "truncated_at": rp.truncated_at,
+                    "chain_valid": true,
+                    "final_seq": rp.next_seq,
+                    "epoch": rp.epoch,
+                    "intents": intents,
+                    "results": results,
+                    "checkpoints": rp.records.iter().filter(|r| r.workspace.is_some()).count(),
+                    "last_workspace": rp.records.iter().rev().find_map(|r| r.workspace.clone()),
+                    "last_browser": rp.records.iter().rev().find_map(|r| r.browser.clone()),
+                })
+            );
+        }
+        Command::Verify {
+            session,
+            dir,
+            workspace,
+        } => {
+            let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            let cp = harnessd::checkpoint::Checkpointer::new(&workspace, &dir)?;
+            let current = cp.snapshot()?;
+            let last = rp.records.iter().rev().find_map(|r| r.workspace.clone());
+            println!(
+                "{}",
+                json!({
+                    "records": rp.records.len(),
+                    "checkpoints": rp.records.iter().filter(|r| r.workspace.is_some()).count(),
+                    "current_workspace": current,
+                    "last_checkpoint": last,
+                    "matches": last.as_deref() == Some(current.as_str()),
+                })
+            );
+        }
+        Command::Tui { session, dir } => {
+            let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            render_timeline(&session, &rp.records);
+        }
+    }
+    Ok(())
+}
+
+fn render_timeline(session: &str, records: &[harness_protocol::Record]) {
+    let epoch = records.last().map(|r| r.epoch).unwrap_or(0);
+    println!("┌─ session {session} · epoch {epoch} · seq {} ─", records.len());
+    for r in records.iter().rev().take(24).rev() {
+        let tag = match r.kind {
+            RecordKind::UserMessage => "USER  ",
+            RecordKind::AssistantMessage => "AGENT ",
+            RecordKind::ToolIntent => "INTENT",
+            RecordKind::ToolResult => "RESULT",
+            RecordKind::Checkpoint => "CHECK ",
+            RecordKind::EpochBarrier => "EPOCH ",
+            RecordKind::ClientInstruction => "CLIENT",
+        };
+        let key = r.intent_key.as_deref().unwrap_or("-");
+        let extra = r
+            .workspace
+            .as_deref()
+            .map(|w| format!(" ws={w}"))
+            .unwrap_or_default();
+        let payload: Value = r.payload.clone();
+        println!("│ [{:04}] {} {:<12}{} {}", r.seq, tag, key, extra, payload);
+    }
+    println!("└─ {} records total", records.len());
+}
+
+#[allow(dead_code)]
+fn _unused(_p: &Path) {}

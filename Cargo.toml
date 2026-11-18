@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/protocol",
+    "crates/harnessd",
+    "crates/coordinator",
+    "crates/client",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+harness-protocol = { path = "crates/protocol" }
+harness-coordinator = { path = "crates/coordinator" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+crc32fast = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+# 文档 01/08：GDK 锁定精确版本，升级前先跑 M0 的 kill 测试
+goose-agent = "=0.1.0-alpha.13"
+goose-provider-types = "=0.1.0-alpha.13"
+rmcp = { version = "=3.4.1", default-features = false, features = ["schemars", "server"] }
+async-trait = "0.1"
+tokio-util = { version = "0.7", features = ["compat"] }

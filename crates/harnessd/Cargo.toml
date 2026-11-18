@@ -1,0 +1,25 @@
+[package]
+name = "harnessd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "harnessd"
+path = "src/main.rs"
+
+[dependencies]
+harness-protocol = { workspace = true }
+harness-coordinator = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+crc32fast = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+goose-agent = { workspace = true }
+goose-provider-types = { workspace = true }
+rmcp = { workspace = true }
+async-trait = { workspace = true }
+tokio-util = { workspace = true }
