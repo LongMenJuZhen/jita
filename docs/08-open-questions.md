@@ -2,7 +2,7 @@
 
 最大的未决问题是 agent 的手感：系统提示词、工具描述、编辑工具的容错、压缩的触发时机。代码量不大，调好要花时间。先照着 goose、pi 和 Hermes 的提示词与工具设计做，再用实际任务对比着调。
 
-- [ ] **workers-rs 的支持程度**：确认它对 Durable Objects 的 SQLite 存储和 alarm 支持到什么程度。不够用的话，coordinator 退回 TypeScript。
+- [x] **workers-rs 的支持程度**：已用 workers-rs 0.9.0 验证 —— `state.storage().sql().exec(...)`（DO SQLite）、`set_alarm()` / `alarm()`、`#[durable_object]` / `#[event(fetch)]` 均可用；`crates/coordinator-worker` 编译到 `wasm32-unknown-unknown` 成功，SessionDO 复用 `harness-coordinator::LeaseArbiter`。不需要退回 TypeScript。
 - [ ] **GDK 的接管语义**：goose-agent 在 Stop 时会给未完成的工具调用填上"被中断"。替补时不走它的取消流程，直接从日志加载，让未完成的调用重做或核对。M0 实测。
 - [ ] **GDK 还是 alpha**：锁定版本（目前 0.1.0-alpha.13），升级前先跑一遍 M0 的 kill 测试。
 - [ ] **时钟**：定时任务的截止时间按墙上时钟存，跨机器接管时有偏差，可能提前或延后触发。MVP 要求所有节点开 NTP，并在心跳里上报时钟偏差。

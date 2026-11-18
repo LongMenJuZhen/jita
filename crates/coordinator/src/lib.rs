@@ -72,6 +72,16 @@ impl LeaseArbiter {
     pub fn state(&self) -> &LeaseState {
         &self.state
     }
+
+    /// 从 Durable Object 持久化的状态重建仲裁器（DO 内存不缓存状态，
+    /// 每次请求都从 SQLite/KV 读回来，符合文档 01 的「只存谁能写」）。
+    pub fn from_state(state: LeaseState) -> Self {
+        Self {
+            state,
+            grace_ms: DO_RESTART_GRACE_MS,
+        }
+    }
+
     pub fn epoch(&self) -> Epoch {
         self.state.epoch
     }

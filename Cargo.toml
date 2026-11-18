@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/harnessd",
     "crates/coordinator",
+    "crates/coordinator-worker",
     "crates/client",
 ]
 

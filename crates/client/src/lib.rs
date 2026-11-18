@@ -5,6 +5,8 @@
 //! Cloudflare。egui 界面、通知与浏览器画面串流留到 M5 实现；这里先落地
 //! 「指令收件箱 + requestId 去重」这一正确性核心。
 
+pub mod ui;
+
 use harness_protocol::Seq;
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -8,3 +8,4 @@ license.workspace = true
 # 当前只放协议依赖与骨架，UI 与组网留到 M5。
 [dependencies]
 harness-protocol = { workspace = true }
+egui = "0.37.0"
