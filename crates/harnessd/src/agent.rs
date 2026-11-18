@@ -5,7 +5,7 @@
 //! M0 先用确定性的脚本化步骤代替模型推理（不需要 API key，便于做故障注入）；
 //! GDK 的 `SessionLoader` / `EffectHandler` 适配层在 M0 验收通过后接入。
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use harness_protocol::{Record, RecordKind, SideEffectClass};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -75,10 +75,24 @@ pub fn run_m0(cfg: &M0Config) -> Result<RunReport> {
                 }
                 report.redone += 1;
             }
-            RedoDecision::VerifyRemote | RedoDecision::AskUser => bail!(
-                "外部副作用的重做需要 M3（意图记录 {}）",
-                intent.intent_key.as_deref().unwrap_or("?")
-            ),
+            RedoDecision::VerifyRemote | RedoDecision::AskUser => {
+                // 文档 02：可核对的先查远端幂等键再决定；不可核对的不自动重做，
+                // 写待确认指令并通知客户端让人决定。
+                let remote = crate::side_effect::RemoteState::for_dir(&cfg.dir);
+                let outcome = crate::side_effect::recover_external(
+                    &mut log,
+                    intent,
+                    &remote,
+                    &cfg.session_id,
+                )?;
+                if let Some(notification) = outcome.notification() {
+                    crate::side_effect::append_notification(&cfg.dir, notification)?;
+                }
+                if let Some(k) = &intent.intent_key {
+                    completed.insert(k.clone());
+                }
+                report.redone += 1;
+            }
         }
     }
 

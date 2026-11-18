@@ -1897,6 +1897,7 @@ dependencies = [
  "goose-agent",
  "goose-provider-types",
  "goose-providers",
+ "harness-client",
  "harness-coordinator",
  "harness-protocol",
  "hkdf",

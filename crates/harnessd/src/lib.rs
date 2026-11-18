@@ -18,6 +18,7 @@ pub mod iroh_repl;
 pub mod provider;
 pub mod recovery;
 pub mod replication;
+pub mod side_effect;
 pub mod session_log;
 pub mod tools;
 

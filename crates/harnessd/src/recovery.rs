@@ -13,6 +13,8 @@ pub struct RecoveryPlan {
     pub completed: BTreeSet<String>,
     /// 只有 ToolIntent、没有 ToolResult 的记录（被打断的调用）
     pub pending: Vec<Record>,
+    /// 外部不可核对操作：已通知客户端、等人确认，不再自动重做
+    pub awaiting_user: BTreeSet<String>,
     /// 最近一条带 workspace hash 的检查点
     pub last_checkpoint: Option<(Seq, String)>,
     /// 最近一条带浏览器状态 hash B 的记录（文档 03：B 与 T 同批次）
@@ -44,6 +46,7 @@ pub fn plan(records: &[Record]) -> Result<RecoveryPlan> {
     let mut completed = BTreeSet::new();
     let mut last_checkpoint = None;
     let mut last_browser = None;
+    let mut awaiting_user = BTreeSet::new();
     let mut messages = Vec::new();
 
     for r in records {
@@ -72,6 +75,13 @@ pub fn plan(records: &[Record]) -> Result<RecoveryPlan> {
                     last_browser = Some((r.seq, b.clone()));
                 }
             }
+            RecordKind::ClientInstruction => {
+                // AskUser 留下的待确认标记：该意图不再进入 pending，
+                // 避免每次重启都重复通知 / 重复重做。
+                if let Some(k) = &r.intent_key {
+                    awaiting_user.insert(k.clone());
+                }
+            }
             RecordKind::UserMessage | RecordKind::AssistantMessage => messages.push(r.clone()),
             _ => {}
         }
@@ -79,13 +89,14 @@ pub fn plan(records: &[Record]) -> Result<RecoveryPlan> {
 
     let pending = intents
         .into_iter()
-        .filter(|(k, _)| !completed.contains(k))
+        .filter(|(k, _)| !completed.contains(k) && !awaiting_user.contains(k))
         .map(|(_, r)| r)
         .collect();
 
     Ok(RecoveryPlan {
         completed,
         pending,
+        awaiting_user,
         last_checkpoint,
         last_browser,
         messages,

@@ -89,6 +89,26 @@ enum Command {
         #[arg(long)]
         workspace: PathBuf,
     },
+    /// 容器内 git/gh 薄包装的一次外部副作用（故障注入验收用真实子进程）
+    ExternalOp {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        remote: PathBuf,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        op: String,
+        /// verifiable | unverifiable
+        #[arg(long)]
+        class: String,
+        #[arg(long)]
+        command: String,
+        #[arg(long)]
+        lease_epoch: u64,
+        #[arg(long, default_value_t = 0)]
+        delay_ms: u64,
+    },
     /// TUI 骨架：把会话时间线渲染成文本（M0 的终端视图，后续换成 ratatui）
     Tui {
         #[arg(long)]
@@ -274,6 +294,34 @@ fn main() -> Result<()> {
                     "summary": BrowserManager::summary(&state),
                 })
             );
+        }
+        Command::ExternalOp {
+            socket,
+            remote,
+            key,
+            op,
+            class,
+            command,
+            lease_epoch,
+            delay_ms,
+        } => {
+            use harness_protocol::SideEffectClass;
+            use harnessd::side_effect::{GateClient, RemoteState};
+            let side = if class == "verifiable" {
+                SideEffectClass::ExternalVerifiable
+            } else {
+                SideEffectClass::ExternalUnverifiable
+            };
+            let client = GateClient::new(&socket);
+            // 薄包装流程：begin（租约 + 意图）→ 执行远端副作用 → complete（完成）
+            client.begin(&key, &command, side, &key, lease_epoch)?;
+            // 两段窗口让故障注入能落在「意图已写、副作用未发生」和
+            // 「副作用已发生、完成记录未写」这两种中间态。
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            RemoteState { path: remote }.execute(&op, &key)?;
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            client.complete(&key, json!({ "ok": true }))?;
+            println!("{}", json!({ "ok": true, "key": key }));
         }
         Command::Tui { session, dir } => {
             let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;

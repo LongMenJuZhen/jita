@@ -140,7 +140,7 @@ pub struct HarnessToolProvider {
 #[async_trait]
 impl ToolProvider<HarnessSession> for HarnessToolProvider {
     async fn tools(&self, _session: &HarnessSession) -> Result<Vec<Tool>> {
-        let schema: JsonObject = serde_json::from_value(json!({
+        let write_schema: JsonObject = serde_json::from_value(json!({
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
@@ -148,11 +148,32 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             },
             "required": ["path", "content"]
         }))?;
-        Ok(vec![Tool::new(
-            "write_file",
-            "写入工作区文件（内部操作，重做无代价）",
-            Arc::new(schema),
-        )])
+        let external_schema: JsonObject = serde_json::from_value(json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string"},
+                "idempotency_key": {"type": "string"}
+            },
+            "required": ["command"]
+        }))?;
+        Ok(vec![
+            Tool::new(
+                "write_file",
+                "写入工作区文件（内部操作，重做无代价）",
+                Arc::new(write_schema),
+            ),
+            // 文档 02：agent 自带的外部工具也套同一套意图/完成记录与重做规则
+            Tool::new(
+                "external_push",
+                "git push / 建 PR（外部可核对，带幂等键）",
+                Arc::new(external_schema.clone()),
+            ),
+            Tool::new(
+                "send_message",
+                "发消息 / 第三方 API（外部不可核对，不自动重做）",
+                Arc::new(external_schema),
+            ),
+        ])
     }
 
     async fn call(
@@ -198,37 +219,79 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             obj.insert("intent_key".into(), Value::String(request_id.to_owned()));
         }
 
+        // 文档 02：外部工具带正确的 side_effect 分类与幂等键，恢复时
+        // recover_all 才能按「先核对 / 不自动重做」处理被打断的调用。
+        let tool_name = call.name.as_ref();
+        let idempotency_key = args
+            .get("idempotency_key")
+            .and_then(Value::as_str)
+            .unwrap_or(request_id)
+            .to_owned();
+        let command = args
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or(tool_name)
+            .to_owned();
+        let side_effect = match tool_name {
+            "external_push" => SideEffectClass::ExternalVerifiable,
+            "send_message" => SideEffectClass::ExternalUnverifiable,
+            _ => SideEffectClass::Internal,
+        };
+
         if !has_intent {
             let mut log = self.runtime.log.lock().unwrap();
             log.append(
                 RecordKind::ToolIntent,
-                json!({ "tool": call.name.as_ref(), "args": args }),
+                json!({
+                    "tool": tool_name,
+                    "args": args,
+                    "command": command,
+                    "idempotency_key": idempotency_key,
+                }),
                 |r| {
                     r.intent_key = Some(request_id.to_owned());
-                    r.side_effect = Some(SideEffectClass::Internal);
+                    r.side_effect = Some(side_effect);
                 },
             )
             .map_err(|e| ErrorData::internal_error(format!("intent: {e}"), None))?;
         }
 
-        // 内部操作：覆盖写幂等，被打断后重做没有代价。
-        // M1：工具经 `podman exec` 在容器里执行，而不是宿主机。
-        let out = match &self.runtime.container {
-            Some(c) => {
-                let path = args.get("path").and_then(Value::as_str).ok_or_else(|| {
-                    ErrorData::invalid_params("write_file: missing `path`", None)
-                })?;
-                let content = args.get("content").and_then(Value::as_str).ok_or_else(|| {
-                    ErrorData::invalid_params("write_file: missing `content`", None)
-                })?;
-                c.exec_write_file(path, content).map_err(|e| {
-                    ErrorData::internal_error(format!("container tool: {e}"), None)
-                })?;
-                json!({ "path": path, "bytes": content.len() })
+        // 外部副作用：先记意图、再执行远端操作、最后写完成记录（同一个批次语义）。
+        // 内部操作：覆盖写幂等；M1 时工具经 `podman exec` 在容器里执行。
+        let out = if matches!(tool_name, "external_push" | "send_message") {
+            let dir = self
+                .runtime
+                .log_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let remote = crate::side_effect::RemoteState::for_dir(dir);
+            let op = if tool_name == "external_push" { "push" } else { "message" };
+            remote.execute(op, &idempotency_key).map_err(|e| {
+                ErrorData::internal_error(format!("external side effect: {e}"), None)
+            })?;
+            json!({
+                "command": command,
+                "idempotency_key": idempotency_key,
+                "external": true,
+            })
+        } else {
+            match &self.runtime.container {
+                Some(c) => {
+                    let path = args.get("path").and_then(Value::as_str).ok_or_else(|| {
+                        ErrorData::invalid_params("write_file: missing `path`", None)
+                    })?;
+                    let content = args.get("content").and_then(Value::as_str).ok_or_else(|| {
+                        ErrorData::invalid_params("write_file: missing `content`", None)
+                    })?;
+                    c.exec_write_file(path, content).map_err(|e| {
+                        ErrorData::internal_error(format!("container tool: {e}"), None)
+                    })?;
+                    json!({ "path": path, "bytes": content.len() })
+                }
+                None => WriteFileTool
+                    .execute(&args, &self.runtime.workspace)
+                    .map_err(|e| ErrorData::internal_error(format!("tool: {e}"), None))?,
             }
-            None => WriteFileTool
-                .execute(&args, &self.runtime.workspace)
-                .map_err(|e| ErrorData::internal_error(format!("tool: {e}"), None))?,
         };
 
         // 文档 02：工具返回后、结果提交之前打工作区快照，hash T 与结果
