@@ -16,10 +16,13 @@ use harness_client::{
 struct JitaApp {
     state: AppState,
     pending: Vec<ClientCommand>,
+    /// >0 时渲染这么多帧后自动关窗，用于无人工干预的窗口验收
+    smoke_frames: usize,
+    frames: usize,
 }
 
 impl JitaApp {
-    fn new() -> Self {
+    fn new(smoke_frames: usize) -> Self {
         let state = AppState {
             pool_name: "my-pool".into(),
             selected: Some("s1".into()),
@@ -42,12 +45,20 @@ impl JitaApp {
             notifications: vec!["发生替补 · epoch 3 → 4".into()],
             ..Default::default()
         };
-        Self { state, pending: Vec::new() }
+        Self {
+            state,
+            pending: Vec::new(),
+            smoke_frames,
+            frames: 0,
+        }
     }
 }
 
 impl eframe::App for JitaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.frames == 0 {
+            eprintln!("jita-client: first frame on native viewport");
+        }
         // 同一套三栏布局，原生窗口与无窗口验收共用；render 收 &mut Ui
         self.pending.extend(render(ui, &self.state));
         // 指令待由 ClientNode 经 iroh 发出；窗口退出前保留去重所需的 requestId
@@ -61,10 +72,26 @@ impl eframe::App for JitaApp {
                     }
                 });
         }
+        self.frames += 1;
+        if self.smoke_frames > 0 && self.frames >= self.smoke_frames {
+            // 真实 viewport 尺寸 > 0 才说明窗口确实被创建并渲染了
+            let size = ui.ctx().viewport_rect().size();
+            eprintln!("smoke ok: rendered {} frames viewport={}x{}", self.frames, size.x, size.y);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.smoke_frames > 0 {
+            // egui 默认按需重绘；验收要连续帧，主动请求下一帧
+            ui.ctx().request_repaint();
+        }
     }
 }
 
 fn main() -> eframe::Result<()> {
+    let smoke_frames = std::env::args()
+        .find_map(|a| {
+            a.strip_prefix("--smoke-frames=")
+                .and_then(|v| v.parse::<usize>().ok())
+        })
+        .unwrap_or(0);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -74,6 +101,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Jita",
         options,
-        Box::new(|_cc| Ok(Box::new(JitaApp::new()))),
+        Box::new(move |_cc| Ok(Box::new(JitaApp::new(smoke_frames)))),
     )
 }
