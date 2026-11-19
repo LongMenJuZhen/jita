@@ -39,7 +39,7 @@ fn saved_settings_are_read_by_harnessd() -> Result<()> {
     let path = root.join("provider.toml");
     save_ui_config(&path)?;
 
-    let cfg = harnessd::provider::ProviderConfig::from_saved(&path)?
+    let cfg = harness_session::provider::ProviderConfig::from_saved(&path)?
         .expect("启用的配置应被 harnessd 读到");
     assert_eq!(cfg.base_url, "http://127.0.0.1:11434");
     assert_eq!(cfg.model, "qwen3.5:0.8b");
@@ -52,8 +52,8 @@ fn saved_settings_are_read_by_harnessd() -> Result<()> {
     disabled.settings.base_url = "https://api.example.com".into();
     disabled.settings.model = "gpt-4o-mini".into();
     disabled.save(&root.join("disabled.toml"))?;
-    assert!(harnessd::provider::ProviderConfig::from_saved(&root.join("disabled.toml"))?.is_none());
-    assert!(harnessd::provider::ProviderConfig::from_saved(&root.join("nope.toml"))?.is_none());
+    assert!(harness_session::provider::ProviderConfig::from_saved(&root.join("disabled.toml"))?.is_none());
+    assert!(harness_session::provider::ProviderConfig::from_saved(&root.join("nope.toml"))?.is_none());
 
     let _ = std::fs::remove_dir_all(&root);
     eprintln!("配置闭环（读取）通过：UI 保存的 provider.toml 被 harnessd 解析，禁用/缺失时回退脚本推理");

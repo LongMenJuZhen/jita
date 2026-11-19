@@ -6,7 +6,6 @@ members = [
     "crates/core",
     "crates/svc-session",
     "crates/harnessd",
-    "crates/coordinator",
     "crates/coordinator-worker",
     "crates/client",
 ]
@@ -21,7 +20,6 @@ harness-protocol = { path = "crates/protocol" }
 harness-arbiter = { path = "crates/arbiter" }
 harness-core = { path = "crates/core" }
 harness-session = { path = "crates/svc-session" }
-harness-coordinator = { path = "crates/coordinator" }
 harness-client = { path = "crates/client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -5,10 +5,10 @@
 //! - 状态持久化用 DO 的 SQLite（`new_sqlite_classes`）记录交接事件，
 //!   用 storage KV 存 `LeaseState`；DO 内部单线程执行，仲裁天然串行；
 //! - `alarm()` 在租约过期后触发唯一的原子步骤 epoch+1 换持有人；
-//! - 仲裁逻辑直接复用 `harness-coordinator::LeaseArbiter`（同一套语义，
+//! - 仲裁逻辑直接复用 `harness-arbiter::LeaseArbiter`（同一套语义，
 //!   也已在本地故障注入里验证过）。
 
-use harness_coordinator::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter, LeaseState};
+use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter, LeaseState};
 use harness_protocol::{Epoch, Seq};
 use serde::Deserialize;
 use serde_json::json;

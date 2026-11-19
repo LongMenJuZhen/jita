@@ -2726,17 +2726,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-coordinator"
-version = "0.1.0"
-dependencies = [
- "harness-arbiter",
-]
-
-[[package]]
 name = "harness-coordinator-worker"
 version = "0.1.0"
 dependencies = [
- "harness-coordinator",
+ "harness-arbiter",
  "harness-protocol",
  "serde",
  "serde_json",

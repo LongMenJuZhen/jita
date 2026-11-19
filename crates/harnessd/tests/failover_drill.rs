@@ -15,10 +15,10 @@
 use anyhow::Result;
 use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
 use harness_protocol::{Record, RecordKind, encode_frame};
-use harnessd::{
-    agent::log_path,
+use harness_core::{
     checkpoint::Checkpointer,
     iroh_repl::{bind_driver, bind_standby, send_all, serve_all},
+    log_path,
     replication::{Batch, StandbyReplicator, batch_path, build_batch},
     session_log::{self, SessionLog},
 };

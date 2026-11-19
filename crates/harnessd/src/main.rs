@@ -128,7 +128,7 @@ fn main() -> Result<()> {
             steps,
             step_delay_ms,
         } => {
-            let report = harnessd::run_m0(&harnessd::M0Config {
+            let report = harness_session::run_m0(&harness_session::M0Config {
                 dir,
                 session_id: session,
                 workspace,
@@ -166,7 +166,7 @@ fn main() -> Result<()> {
             let report = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
-                .block_on(harnessd::gdk::run_gdk(&harnessd::M0Config {
+                .block_on(harness_session::gdk::run_gdk(&harness_session::M0Config {
                     dir,
                     session_id: session,
                     workspace,
@@ -189,7 +189,7 @@ fn main() -> Result<()> {
             );
         }
         Command::Replay { session, dir } => {
-            let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            let rp = harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
             let mut intents: BTreeMap<String, usize> = BTreeMap::new();
             let mut results: BTreeMap<String, usize> = BTreeMap::new();
             for r in &rp.records {
@@ -223,8 +223,8 @@ fn main() -> Result<()> {
             dir,
             workspace,
         } => {
-            let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
-            let cp = harnessd::checkpoint::Checkpointer::new(&workspace, &dir)?;
+            let rp = harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
+            let cp = harness_core::checkpoint::Checkpointer::new(&workspace, &dir)?;
             let current = cp.snapshot()?;
             let last = rp.records.iter().rev().find_map(|r| r.workspace.clone());
             println!(
@@ -243,13 +243,13 @@ fn main() -> Result<()> {
             dir,
             workspace,
         } => {
-            use harnessd::browser::{BrowserManager, DEFAULT_POOL_KEY};
-            use harnessd::container::ContainerSession;
+            use harness_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
+            use harness_core::container::ContainerSession;
             let c = ContainerSession::new(&session, &workspace, &dir);
             c.ensure()?;
             let bm = BrowserManager::new(c, &dir, DEFAULT_POOL_KEY)?;
             let rp =
-                harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+                harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
             let b = rp
                 .records
                 .iter()
@@ -272,13 +272,13 @@ fn main() -> Result<()> {
             dir,
             workspace,
         } => {
-            use harnessd::browser::{BrowserManager, DEFAULT_POOL_KEY};
-            use harnessd::container::ContainerSession;
+            use harness_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
+            use harness_core::container::ContainerSession;
             let c = ContainerSession::new(&session, &workspace, &dir);
             c.ensure()?;
             let bm = BrowserManager::new(c, &dir, DEFAULT_POOL_KEY)?;
             let rp =
-                harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+                harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
             let b = rp
                 .records
                 .iter()
@@ -306,7 +306,7 @@ fn main() -> Result<()> {
             delay_ms,
         } => {
             use harness_protocol::SideEffectClass;
-            use harnessd::side_effect::{GateClient, RemoteState};
+            use harness_core::side_effect::{GateClient, RemoteState};
             let side = if class == "verifiable" {
                 SideEffectClass::ExternalVerifiable
             } else {
@@ -324,7 +324,7 @@ fn main() -> Result<()> {
             println!("{}", json!({ "ok": true, "key": key }));
         }
         Command::Tui { session, dir } => {
-            let rp = harnessd::session_log::replay(&harnessd::agent::log_path(&dir, &session))?;
+            let rp = harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
             render_timeline(&session, &rp.records);
         }
     }

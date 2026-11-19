@@ -8,7 +8,7 @@
 
 use anyhow::Result;
 use harness_arbiter::PoolRegistry;
-use harnessd::crypto::{NodeIdentity, PoolKeyring};
+use harness_core::crypto::{NodeIdentity, PoolKeyring};
 
 #[test]
 fn node_identity_signs_and_verifies_certificate() -> Result<()> {

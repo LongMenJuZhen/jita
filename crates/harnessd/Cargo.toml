@@ -15,7 +15,6 @@ harness-protocol = { workspace = true }
 harness-arbiter = { workspace = true }
 harness-core = { workspace = true }
 harness-session = { workspace = true }
-harness-client = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 clap = { version = "4", features = ["derive"] }

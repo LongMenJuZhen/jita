@@ -8,9 +8,9 @@
 use anyhow::{Context, Result};
 use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
 use harness_protocol::{RecordKind, SideEffectClass};
-use harnessd::{
-    agent::log_path,
+use harness_core::{
     checkpoint::Checkpointer,
+    log_path,
     recovery,
     replication::{DriverReplicator, StandbyReplicator},
     session_log::{self, SessionLog},

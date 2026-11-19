@@ -3,7 +3,7 @@
 //! `env_add_package` 改 env.toml 并重建镜像、env.toml 随 git tree 检查点同步。
 
 use anyhow::{Context, Result};
-use harnessd::{
+use harness_core::{
     checkpoint::Checkpointer,
     container::ContainerSession,
     env::{EnvConfig, env_add_package},

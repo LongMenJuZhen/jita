@@ -6,7 +6,7 @@
 //! - 推理请求经真实 iroh 转发到目标节点，输出写进工作区。
 
 use anyhow::Result;
-use harnessd::local_models::*;
+use harness_core::local_models::*;
 use iroh::{Endpoint, endpoint::presets};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};

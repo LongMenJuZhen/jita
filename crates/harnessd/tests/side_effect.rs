@@ -3,8 +3,8 @@
 
 use anyhow::{Context, Result};
 use harness_protocol::{RecordKind, SideEffectClass};
-use harnessd::{
-    agent::log_path,
+use harness_core::{
+    log_path,
     session_log::{self, SessionLog},
     side_effect::{
         GateClient, GateRequest, GateServer, LeaseView, RecoveryReport, RemoteState,
