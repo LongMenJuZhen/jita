@@ -12,13 +12,16 @@ name = "jita"
 path = "src/main.rs"
 
 [features]
-default = ["gui"]
+default = ["gui", "local-models"]
 gui = ["dep:eframe", "dep:egui"]
+# 端侧模型服务（MVP 后统一模型服务的基础；--no-default-features 可裁掉）
+local-models = ["dep:jita-local-models"]
 
 [dependencies]
-harness-protocol = { workspace = true }
-harness-core = { workspace = true }
-harness-session = { workspace = true }
+jita-protocol = { workspace = true }
+jita-core = { workspace = true }
+jita-session = { workspace = true }
+jita-local-models = { workspace = true, optional = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -30,5 +33,5 @@ egui = { version = "0.37.0", optional = true }
 eframe = { version = "0.37.0", optional = true }
 
 [dev-dependencies]
-harness-protocol = { workspace = true }
-harness-arbiter = { workspace = true }
+jita-protocol = { workspace = true }
+jita-arbiter = { workspace = true }

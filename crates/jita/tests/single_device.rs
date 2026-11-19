@@ -2,14 +2,14 @@
 //!
 //! 用 `unshare --user --map-root-user --net` 把 harnessd 放进没有外部网络的
 //! network namespace（真实断网），且不设置任何 Cloudflare/coordinator 环境变量；
-//! 单机本地仲裁（`harness-arbiter::local`，状态存本地 SQLite）分配租约与 epoch。
+//! 单机本地仲裁（`jita-arbiter::local`，状态存本地 SQLite）分配租约与 epoch。
 //!
 //! 验证：断网 + 无 Cloudflare 时 agent 循环、本地仲裁、崩溃恢复（重启不重复
 //! 执行）、检查点都正常；epoch 在 harnessd 重启时 +1。
 
 use anyhow::Result;
-use harness_arbiter::local::peek_epoch;
-use harness_core::session_log;
+use jita_arbiter::local::peek_epoch;
+use jita_core::session_log;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -19,7 +19,7 @@ fn bin() -> &'static str {
 
 fn tmp() -> PathBuf {
     std::env::temp_dir().join(format!(
-        "harness-single-{}-{}",
+        "jita-single-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -108,7 +108,7 @@ fn single_device_works_without_cloudflare_or_network() -> Result<()> {
     );
     assert_eq!(peek_epoch(&db, "s1")?, epoch1 + 1, "harnessd 重启 epoch 应 +1");
     // 本地仲裁状态在 netns 外也能读（同一份 SQLite）
-    let mut arbiter = harness_arbiter::local::LocalArbiter::open(&db, "local")?;
+    let mut arbiter = jita_arbiter::local::LocalArbiter::open(&db, "local")?;
     let lease = arbiter.lease("s1")?;
     assert_eq!(lease.holder_node, "local", "单机租约永远归本机");
 

@@ -12,3 +12,7 @@ pub mod node;
 
 #[cfg(feature = "gui")]
 pub mod gui;
+
+// 端侧模型服务（文档 10：无状态服务），feature local-models 接入
+#[cfg(feature = "local-models")]
+pub use jita_local_models as local_models;

@@ -40,7 +40,7 @@ fn replay(dir: &str, session: &str) -> Result<Value> {
 #[test]
 fn m0_kill_9_one_hundred_times() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "harness-m0-{}-{}",
+        "jita-m0-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

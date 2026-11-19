@@ -148,7 +148,7 @@ fn delay_ms(i: u64) -> u64 {
 #[test]
 fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "harness-m1b-{}-{}",
+        "jita-m1b-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

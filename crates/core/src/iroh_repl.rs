@@ -80,13 +80,13 @@ mod tests {
     use crate::checkpoint::Checkpointer;
     use crate::replication::{StandbyReplicator, build_batch};
     use crate::session_log::SessionLog;
-    use harness_protocol::{RecordKind, Seq, SideEffectClass};
+    use jita_protocol::{RecordKind, Seq, SideEffectClass};
     use serde_json::json;
     use std::path::PathBuf;
 
     fn tmp() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "harness-iroh-{}-{}",
+            "jita-iroh-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

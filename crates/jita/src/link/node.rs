@@ -135,16 +135,7 @@ pub async fn handle_connection(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::link::{CommandKind, Notification, NotificationKind};
-
-    fn command(id: &str, text: &str) -> ClientCommand {
-        ClientCommand {
-            request_id: id.into(),
-            session_id: "s1".into(),
-            kind: CommandKind::Message(text.into()),
-        }
-    }
+    use crate::link::{Notification, NotificationKind};
 
     #[test]
     fn notification_body_has_no_session_content() {

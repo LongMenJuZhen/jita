@@ -5,8 +5,9 @@ members = [
     "crates/arbiter",
     "crates/core",
     "crates/svc-session",
+    "crates/svc-local-models",
     "crates/jita",
-    "crates/coordinator-worker",
+    "crates/worker",
 ]
 # 裸 cargo run / cargo test 默认作用于用户二进制所在的包
 default-members = ["crates/jita"]
@@ -17,10 +18,11 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-harness-protocol = { path = "crates/protocol" }
-harness-arbiter = { path = "crates/arbiter" }
-harness-core = { path = "crates/core" }
-harness-session = { path = "crates/svc-session" }
+jita-protocol = { path = "crates/protocol" }
+jita-arbiter = { path = "crates/arbiter" }
+jita-core = { path = "crates/core" }
+jita-session = { path = "crates/svc-session" }
+jita-local-models = { path = "crates/svc-local-models" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

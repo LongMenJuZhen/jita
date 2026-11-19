@@ -12,7 +12,7 @@
 //! 不依赖 tokio / iroh / worker / goose，保证可编译到 `wasm32-unknown-unknown`。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::{Epoch, Seq};
+use jita_protocol::{Epoch, Seq};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -67,11 +67,11 @@ fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
         root.join("docs/ui/mockups/04-settings.html").exists(),
         "配置页界面稿 04-settings.html 不存在"
     );
-    // 分层后框架核心的单元测试改由 harness-core 跑（不能还是 harnessd --lib）
+    // 分层后框架核心的单元测试改由 jita-core 跑（不能还是 harnessd --lib）
     assert!(
-        script.contains("-p harness-core --lib replication")
-            && script.contains("-p harness-core --lib iroh_repl"),
-        "M2 复制/iroh 单元测试应指向 harness-core（框架核心已剥离）"
+        script.contains("-p jita-core --lib replication")
+            && script.contains("-p jita-core --lib iroh_repl"),
+        "M2 复制/iroh 单元测试应指向 jita-core（框架核心已剥离）"
     );
     // 新设计里 M6 不再是 MVP 里程碑
     assert!(

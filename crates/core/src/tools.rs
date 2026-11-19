@@ -3,7 +3,7 @@
 //! M0 只做「内部」工具：改文件。覆盖写是幂等的，重做没有代价。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::SideEffectClass;
+use jita_protocol::SideEffectClass;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;

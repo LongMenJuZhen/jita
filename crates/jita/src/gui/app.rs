@@ -9,7 +9,7 @@
 //! `smoke_frames > 0` 时渲染这么多帧后自动关窗，用于无人工干预的窗口验收。
 
 use eframe::egui;
-use harness_core::config::SettingsState;
+use jita_core::config::SettingsState;
 
 use crate::gui::ui::{AppState, ReplicaStatus, render};
 use crate::link::ClientCommand;

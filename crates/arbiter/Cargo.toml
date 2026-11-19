@@ -1,5 +1,5 @@
 [package]
-name = "harness-arbiter"
+name = "jita-arbiter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 # 同一份代码单机时编进 harnessd（本地仲裁），多机时编译成 WASM 跑在 coordinator。
 # 不依赖 tokio / iroh / worker / goose。
 [dependencies]
-harness-protocol = { workspace = true }
+jita-protocol = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

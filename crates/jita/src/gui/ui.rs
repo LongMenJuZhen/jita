@@ -13,7 +13,7 @@
 
 use egui::{Color32, RichText, Ui};
 
-use harness_core::config::SettingsState;
+use jita_core::config::SettingsState;
 
 use crate::link::{ClientCommand, CommandKind, SessionSummary};
 
@@ -352,7 +352,7 @@ fn render_settings(ui: &mut Ui, state: &mut AppState) {
             state.settings.save_default();
         }
         if ui.button("重新载入").clicked() {
-            let path = harness_protocol::provider_config_path();
+            let path = jita_protocol::provider_config_path();
             match SettingsState::load(&path) {
                 Ok(loaded) => {
                     state.settings = loaded;
@@ -373,7 +373,7 @@ fn render_settings(ui: &mut Ui, state: &mut AppState) {
     ui.label(
         RichText::new(format!(
             "配置文件：{}",
-            harness_protocol::provider_config_path().display()
+            jita_protocol::provider_config_path().display()
         ))
         .weak()
         .small(),

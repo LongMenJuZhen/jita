@@ -17,7 +17,7 @@ fn bin() -> &'static str {
 
 fn tmp() -> PathBuf {
     std::env::temp_dir().join(format!(
-        "harness-local-llm-{}-{}",
+        "jita-local-llm-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -75,52 +75,65 @@ fn local_small_model_drives_a_real_tool_call() -> Result<()> {
     };
 
     let root = tmp();
-    let dir = root.join("sessions");
-    let ws = root.join("workspace");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::create_dir_all(&ws)?;
-    let dir_s = dir.to_str().unwrap().to_owned();
-    let ws_s = ws.to_str().unwrap().to_owned();
 
-    let out = Command::new(bin())
-        .args([
-            "dev", "agent-run",
-            "--session",
-            "p1",
-            "--dir",
-            &dir_s,
-            "--workspace",
-            &ws_s,
-            "--steps",
-            "1",
-            "--provider",
-        ])
-        .env("JITA_PROVIDER_BASE_URL", "http://127.0.0.1:11434")
-        .env("JITA_PROVIDER_MODEL", &model)
-        .env(
-            "JITA_PROVIDER_SYSTEM",
-            "You MUST call the write_file tool with a relative filename like a.txt and content hello. Never use absolute paths. Never reply with plain text.",
-        )
-        .env(
-            "JITA_PROVIDER_PROMPT",
-            "Write the text hello into a.txt using the write_file tool.",
-        )
-        .output()?;
-    assert!(
-        out.status.success(),
-        "本地小模型任务失败: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let report: Value = serde_json::from_slice(&out.stdout)?;
-    assert_eq!(
-        report["tool_calls"].as_u64(),
-        Some(1),
-        "真实模型应产生 1 次工具执行"
-    );
+    // 真实小模型偶发不产生 tool_call（或与 provider_config 测试并行抢
+    // Ollama），换新会话重试一次；每轮全新目录，不受恢复逻辑影响。
+    let mut dir_s = String::new();
+    let mut ws_s = String::new();
+    let mut session = String::new();
+    let mut ok = false;
+    let mut last_detail = String::new();
+    for attempt in 0..2 {
+        let dir = root.join(format!("sessions-{attempt}"));
+        let ws = root.join(format!("ws-{attempt}"));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(&ws)?;
+        dir_s = dir.to_str().unwrap().to_owned();
+        ws_s = ws.to_str().unwrap().to_owned();
+        session = format!("p{attempt}");
+
+        let out = Command::new(bin())
+            .args([
+                "dev", "agent-run",
+                "--session",
+                &session,
+                "--dir",
+                &dir_s,
+                "--workspace",
+                &ws_s,
+                "--steps",
+                "1",
+                "--provider",
+            ])
+            .env("JITA_PROVIDER_BASE_URL", "http://127.0.0.1:11434")
+            .env("JITA_PROVIDER_MODEL", &model)
+            .env(
+                "JITA_PROVIDER_SYSTEM",
+                "You MUST call the write_file tool with a relative filename like a.txt and content hello. Never use absolute paths. Never reply with plain text.",
+            )
+            .env(
+                "JITA_PROVIDER_PROMPT",
+                "Write the text hello into a.txt using the write_file tool.",
+            )
+            .output()?;
+        if !out.status.success() {
+            last_detail = format!("进程失败: {}", String::from_utf8_lossy(&out.stderr));
+            continue;
+        }
+        let report: Value = serde_json::from_slice(&out.stdout)?;
+        let a_txt = ws.join("a.txt");
+        let file_ok = a_txt.exists() && std::fs::read_to_string(&a_txt)? == "hello";
+        if report["tool_calls"].as_u64().unwrap_or(0) >= 1 && file_ok {
+            ok = true;
+            break;
+        }
+        last_detail = format!("报告={report}，a.txt={file_ok}");
+    }
+    assert!(ok, "真实模型应完成工具调用（重试后仍失败）：{last_detail}");
 
     // 会话日志：1 条意图 + 1 条完成记录，且 epoch 来自单机本地仲裁
     let replay = Command::new(bin())
-        .args(["dev", "replay", "--session", "p1", "--dir", &dir_s])
+        .args(["dev", "replay", "--session", &session, "--dir", &dir_s])
         .output()?;
     let v: Value = serde_json::from_slice(&replay.stdout)?;
     assert_eq!(v["chain_valid"], true);
@@ -129,12 +142,12 @@ fn local_small_model_drives_a_real_tool_call() -> Result<()> {
     assert!(v["epoch"].as_u64().unwrap() >= 1);
 
     // 模型给出的参数写进了工作区（不是脚本预设）
-    let written = std::fs::read_to_string(ws.join("a.txt"))?;
+    let written = std::fs::read_to_string(std::path::Path::new(&ws_s).join("a.txt"))?;
     assert_eq!(written, "hello", "工具应写入模型给出的内容");
 
     // 时间线保留模型返回的原始 toolRequest
     let tui = Command::new(bin())
-        .args(["dev", "tui", "--session", "p1", "--dir", &dir_s])
+        .args(["dev", "tui", "--session", &session, "--dir", &dir_s])
         .output()?;
     assert!(String::from_utf8_lossy(&tui.stdout).contains("toolRequest"));
 

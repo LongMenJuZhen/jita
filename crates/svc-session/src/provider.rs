@@ -48,16 +48,16 @@ impl ProviderConfig {
                 }));
             }
         }
-        Self::from_saved(&harness_protocol::provider_config_path())
+        Self::from_saved(&jita_protocol::provider_config_path())
     }
 
     /// 从客户端保存的本机配置读。可传入临时路径做验收测试，不碰全局环境变量。
-    /// 文件 IO 与解析在 `harness_core::config`（与客户端「凭据」页同一份代码）。
+    /// 文件 IO 与解析在 `jita_core::config`（与客户端「凭据」页同一份代码）。
     pub fn from_saved(path: &std::path::Path) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
         }
-        let s = harness_core::config::load(path)?;
+        let s = jita_core::config::load(path)?;
         if !s.enabled || s.base_url.trim().is_empty() {
             return Ok(None);
         }
@@ -93,9 +93,9 @@ pub fn kickoff_prompt() -> String {
             return v;
         }
     }
-    let path = harness_protocol::provider_config_path();
+    let path = jita_protocol::provider_config_path();
     if path.exists() {
-        if let Ok(s) = harness_core::config::load(&path) {
+        if let Ok(s) = jita_core::config::load(&path) {
             if s.enabled && !s.kickoff_prompt.trim().is_empty() {
                 return s.kickoff_prompt;
             }

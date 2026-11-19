@@ -3,7 +3,7 @@
 //! `env_add_package` 改 env.toml 并重建镜像、env.toml 随 git tree 检查点同步。
 
 use anyhow::{Context, Result};
-use harness_core::{
+use jita_core::{
     checkpoint::Checkpointer,
     container::ContainerSession,
     env::{EnvConfig, env_add_package},
@@ -17,7 +17,7 @@ const ALPINE_DIGEST: &str =
 
 fn tmp_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "harness-env-{}-{}-{}",
+        "jita-env-{}-{}-{}",
         name,
         std::process::id(),
         std::time::SystemTime::now()

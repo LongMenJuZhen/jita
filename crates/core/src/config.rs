@@ -8,7 +8,7 @@
 //! `SettingsState` 在其上包一层客户端界面状态（掩码显示、操作反馈）。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::{ProviderSettings, provider_config_path};
+use jita_protocol::{ProviderSettings, provider_config_path};
 use std::path::Path;
 
 /// 读配置文件；文件不存在时返回默认值（不算错误，调用方视为「未配置」）。

@@ -4,7 +4,7 @@
 //! 按重做规则处理。已有完成记录的意图绝不重做 —— 这是「不重复执行」的保证。
 
 use anyhow::Result;
-use harness_protocol::{Record, RecordKind, SideEffectClass, Seq};
+use jita_protocol::{Record, RecordKind, SideEffectClass, Seq};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]

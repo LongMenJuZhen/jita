@@ -2700,80 +2700,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-arbiter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "harness-protocol",
- "rusqlite",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "harness-coordinator-worker"
-version = "0.1.0"
-dependencies = [
- "harness-arbiter",
- "harness-protocol",
- "serde",
- "serde_json",
- "worker",
-]
-
-[[package]]
-name = "harness-core"
-version = "0.1.0"
-dependencies = [
- "age",
- "anyhow",
- "async-trait",
- "chacha20poly1305",
- "ed25519-dalek 2.2.0",
- "harness-arbiter",
- "harness-protocol",
- "hkdf",
- "iroh",
- "rand_core 0.6.4",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "toml 0.8.23",
- "x25519-dalek",
-]
-
-[[package]]
-name = "harness-protocol"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "harness-session"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "goose-agent",
- "goose-provider-types",
- "goose-providers",
- "harness-arbiter",
- "harness-core",
- "harness-protocol",
- "rmcp",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3586,14 +3512,103 @@ dependencies = [
  "clap",
  "eframe",
  "egui",
- "harness-arbiter",
- "harness-core",
- "harness-protocol",
- "harness-session",
  "iroh",
+ "jita-arbiter",
+ "jita-core",
+ "jita-local-models",
+ "jita-protocol",
+ "jita-session",
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "jita-arbiter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jita-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jita-core"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "anyhow",
+ "async-trait",
+ "chacha20poly1305",
+ "ed25519-dalek 2.2.0",
+ "hkdf",
+ "iroh",
+ "jita-arbiter",
+ "jita-protocol",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "toml 0.8.23",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "jita-local-models"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "iroh",
+ "jita-protocol",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
+name = "jita-protocol"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "jita-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "goose-agent",
+ "goose-provider-types",
+ "goose-providers",
+ "jita-arbiter",
+ "jita-core",
+ "jita-protocol",
+ "rmcp",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "jita-worker"
+version = "0.1.0"
+dependencies = [
+ "jita-arbiter",
+ "jita-protocol",
+ "serde",
+ "serde_json",
+ "worker",
 ]
 
 [[package]]

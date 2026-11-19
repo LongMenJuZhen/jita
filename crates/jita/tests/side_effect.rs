@@ -2,8 +2,8 @@
 //! 替补后按幂等键核对，最多重做一次，且不重复 push / 不重复发消息。
 
 use anyhow::{Context, Result};
-use harness_protocol::{RecordKind, SideEffectClass};
-use harness_core::{
+use jita_protocol::{RecordKind, SideEffectClass};
+use jita_core::{
     log_path,
     session_log::{self, SessionLog},
     side_effect::{
@@ -23,7 +23,7 @@ fn bin() -> &'static str {
 
 fn tmp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "harness-side-{}-{}-{}",
+        "jita-side-{}-{}-{}",
         name,
         std::process::id(),
         std::time::SystemTime::now()

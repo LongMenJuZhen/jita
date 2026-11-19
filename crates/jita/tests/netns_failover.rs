@@ -7,7 +7,7 @@
 //! **网络层的真实隔离与断链**，而非仅进程退出。
 
 use anyhow::{Context, Result, bail};
-use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
+use jita_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,7 +21,7 @@ fn now_ms() -> u64 {
 
 fn tmp() -> PathBuf {
     std::env::temp_dir().join(format!(
-        "harness-netns-{}-{}",
+        "jita-netns-{}-{}",
         std::process::id(),
         now_ms()
     ))

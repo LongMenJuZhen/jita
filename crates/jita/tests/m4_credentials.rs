@@ -7,8 +7,8 @@
 //! - **吊销后旧 DEK 立即失效**（新 DEK 只为剩余节点重包装、凭据重新加密）。
 
 use anyhow::Result;
-use harness_arbiter::PoolRegistry;
-use harness_core::crypto::{NodeIdentity, PoolKeyring};
+use jita_arbiter::PoolRegistry;
+use jita_core::crypto::{NodeIdentity, PoolKeyring};
 
 #[test]
 fn node_identity_signs_and_verifies_certificate() -> Result<()> {

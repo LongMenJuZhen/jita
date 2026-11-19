@@ -1,11 +1,11 @@
 //! 客户端与节点共用的控制面协议（文档 05）。
 //!
 //! `CommandInbox` / `ClientCommand` 是去重的正确性核心；iroh 直连在 `node`。
-//! 通知类型重导出自 `harness-protocol`。
+//! 通知类型重导出自 `jita-protocol`。
 
 pub mod node;
 
-use harness_protocol::Seq;
+use jita_protocol::Seq;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,7 +78,7 @@ impl CommandInbox {
 
 /// 需要用户关注的通知事件（文档 05「通知」：正文只写事件类型，不带会话内容）。
 // 通知类型属于协议层（框架核心也要发通知），从 protocol 重导出。
-pub use harness_protocol::{Notification, NotificationKind};
+pub use jita_protocol::{Notification, NotificationKind};
 
 #[cfg(test)]
 mod tests {

@@ -6,9 +6,9 @@
 //! 本地传输；接 Cloudflare DO / iroh 时语义不变。
 
 use anyhow::{Context, Result};
-use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
-use harness_protocol::{RecordKind, SideEffectClass};
-use harness_core::{
+use jita_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
+use jita_protocol::{RecordKind, SideEffectClass};
+use jita_core::{
     checkpoint::Checkpointer,
     log_path,
     recovery,
@@ -21,7 +21,7 @@ use std::path::PathBuf;
 #[test]
 fn driver_failover_continues_session_with_new_epoch() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "harness-m3-{}-{}",
+        "jita-m3-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

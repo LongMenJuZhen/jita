@@ -26,7 +26,7 @@ use goose_provider_types::conversation::{
     Conversation,
     message::{Message, MessageContent},
 };
-use harness_protocol::{RecordKind, SideEffectClass};
+use jita_protocol::{RecordKind, SideEffectClass};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Role, Tool};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -36,12 +36,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{M0Config, log_path};
-use harness_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
-use harness_core::checkpoint::Checkpointer;
-use harness_core::container::ContainerSession;
-use harness_core::recovery;
-use harness_core::session_log::{self, SessionLog};
-use harness_core::tools::{Tool as _, WriteFileTool};
+use jita_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
+use jita_core::checkpoint::Checkpointer;
+use jita_core::container::ContainerSession;
+use jita_core::recovery;
+use jita_core::session_log::{self, SessionLog};
+use jita_core::tools::{Tool as _, WriteFileTool};
 
 /// GDK 的 `MachineSession`：会话状态完全来自日志重放。
 pub struct HarnessSession {
@@ -264,7 +264,7 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 .log_path
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."));
-            let remote = harness_core::side_effect::RemoteState::for_dir(dir);
+            let remote = jita_core::side_effect::RemoteState::for_dir(dir);
             let op = if tool_name == "external_push" { "push" } else { "message" };
             remote.execute(op, &idempotency_key).map_err(|e| {
                 ErrorData::internal_error(format!("external side effect: {e}"), None)

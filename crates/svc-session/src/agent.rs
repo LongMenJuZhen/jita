@@ -6,17 +6,17 @@
 //! GDK 的 `SessionLoader` / `EffectHandler` 适配层在 M0 验收通过后接入。
 
 use anyhow::{Context, Result};
-use harness_protocol::{Record, RecordKind, SideEffectClass};
+use jita_protocol::{Record, RecordKind, SideEffectClass};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use harness_core::recovery::{self, RedoDecision};
-use harness_core::session_log::SessionLog;
-use harness_core::tools;
+use jita_core::recovery::{self, RedoDecision};
+use jita_core::session_log::SessionLog;
+use jita_core::tools;
 
-// 会话日志路径属于框架核心，重导出以保持 `harness_session::agent::log_path` 兼容。
-pub use harness_core::log_path;
+// 会话日志路径属于框架核心，重导出以保持 `jita_session::agent::log_path` 兼容。
+pub use jita_core::log_path;
 
 #[derive(Debug, Clone)]
 pub struct M0Config {
@@ -79,15 +79,15 @@ pub fn run_m0(cfg: &M0Config) -> Result<RunReport> {
             RedoDecision::VerifyRemote | RedoDecision::AskUser => {
                 // 文档 02：可核对的先查远端幂等键再决定；不可核对的不自动重做，
                 // 写待确认指令并通知客户端让人决定。
-                let remote = harness_core::side_effect::RemoteState::for_dir(&cfg.dir);
-                let outcome = harness_core::side_effect::recover_external(
+                let remote = jita_core::side_effect::RemoteState::for_dir(&cfg.dir);
+                let outcome = jita_core::side_effect::recover_external(
                     &mut log,
                     intent,
                     &remote,
                     &cfg.session_id,
                 )?;
                 if let Some(notification) = outcome.notification() {
-                    harness_core::side_effect::append_notification(&cfg.dir, notification)?;
+                    jita_core::side_effect::append_notification(&cfg.dir, notification)?;
                 }
                 if let Some(k) = &intent.intent_key {
                     completed.insert(k.clone());

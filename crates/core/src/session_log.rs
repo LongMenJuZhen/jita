@@ -6,7 +6,7 @@
 //! 让重放识别出残缺帧并截断，不会把半条记录当成已提交。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::{
+use jita_protocol::{
     self as proto, Epoch, MAGIC, MAX_FRAME_BYTES, Record, RecordKind, Seq,
 };
 use serde_json::Value;
@@ -217,11 +217,11 @@ impl SessionLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_protocol::SideEffectClass;
+    use jita_protocol::SideEffectClass;
 
     fn tmp(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(
-            "harness-log-{}-{}-{}",
+            "jita-log-{}-{}-{}",
             name,
             std::process::id(),
             now_ms()

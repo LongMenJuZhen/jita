@@ -37,7 +37,7 @@ impl Checkpointer {
             workspace: workspace.to_owned(),
             // 单写者模型：同一会话任一时刻只有一个进程写，用固定名即可，
             // 避免每次重启在会话目录里留下一个新的 index 文件。
-            index: session_dir.join("harness-index"),
+            index: session_dir.join("jita-index"),
         })
     }
 
@@ -126,7 +126,7 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "harness-cp-{}-{}-{}",
+            "jita-cp-{}-{}-{}",
             name,
             std::process::id(),
             std::time::SystemTime::now()

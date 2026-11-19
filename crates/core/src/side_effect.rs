@@ -18,8 +18,8 @@
 //! 替补后都不会重复 push / 重复发消息。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::{Notification, NotificationKind};
-use harness_protocol::{Epoch, Record, RecordKind, Seq, SideEffectClass};
+use jita_protocol::{Notification, NotificationKind};
+use jita_protocol::{Epoch, Record, RecordKind, Seq, SideEffectClass};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn remote_idempotency_lookup() {
-        let root = std::env::temp_dir().join(format!("harness-remote-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("jita-remote-{}", std::process::id()));
         let remote = RemoteState { path: root.join("remote.log") };
         let _ = std::fs::remove_dir_all(&root);
         assert!(!remote.already_done("push:abc").unwrap());

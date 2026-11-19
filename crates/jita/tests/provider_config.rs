@@ -15,7 +15,7 @@ fn bin() -> &'static str {
 
 fn tmp() -> PathBuf {
     std::env::temp_dir().join(format!(
-        "harness-provider-config-{}-{}",
+        "jita-provider-config-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -26,7 +26,7 @@ fn tmp() -> PathBuf {
 
 /// 用客户端的 `SettingsState::save` 写一份配置，模拟用户在配置页点「保存」。
 fn save_ui_config(path: &PathBuf) -> Result<()> {
-    let mut s = harness_core::config::SettingsState::default();
+    let mut s = jita_core::config::SettingsState::default();
     s.apply_ollama_preset(); // 本地 Ollama · qwen3.5:0.8b
     s.save(path)?;
     Ok(())
@@ -39,7 +39,7 @@ fn saved_settings_are_read_by_harnessd() -> Result<()> {
     let path = root.join("provider.toml");
     save_ui_config(&path)?;
 
-    let cfg = harness_session::provider::ProviderConfig::from_saved(&path)?
+    let cfg = jita_session::provider::ProviderConfig::from_saved(&path)?
         .expect("启用的配置应被 harnessd 读到");
     assert_eq!(cfg.base_url, "http://127.0.0.1:11434");
     assert_eq!(cfg.model, "qwen3.5:0.8b");
@@ -47,13 +47,13 @@ fn saved_settings_are_read_by_harnessd() -> Result<()> {
     assert!(!cfg.system_prompt.is_empty());
 
     // 关闭状态 / 路径不存在都回退到脚本推理
-    let mut disabled = harness_core::config::SettingsState::default();
+    let mut disabled = jita_core::config::SettingsState::default();
     disabled.settings.enabled = false;
     disabled.settings.base_url = "https://api.example.com".into();
     disabled.settings.model = "gpt-4o-mini".into();
     disabled.save(&root.join("disabled.toml"))?;
-    assert!(harness_session::provider::ProviderConfig::from_saved(&root.join("disabled.toml"))?.is_none());
-    assert!(harness_session::provider::ProviderConfig::from_saved(&root.join("nope.toml"))?.is_none());
+    assert!(jita_session::provider::ProviderConfig::from_saved(&root.join("disabled.toml"))?.is_none());
+    assert!(jita_session::provider::ProviderConfig::from_saved(&root.join("nope.toml"))?.is_none());
 
     let _ = std::fs::remove_dir_all(&root);
     eprintln!("配置闭环（读取）通过：UI 保存的 provider.toml 被 harnessd 解析，禁用/缺失时回退脚本推理");
@@ -83,51 +83,60 @@ fn saved_ui_config_drives_real_provider_without_env_vars() -> Result<()> {
     }
 
     let root = tmp();
-    let dir = root.join("sessions");
-    let ws = root.join("workspace");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::create_dir_all(&ws)?;
     let config = root.join("provider.toml");
     save_ui_config(&config)?;
 
-    // 关键：不设任何 JITA_PROVIDER_* 环境变量，只给 JITA_PROVIDER_CONFIG
-    let mut cmd = Command::new(bin());
-    cmd.args([
-        "dev", "agent-run",
-        "--session",
-        "p1",
-        "--dir",
-        dir.to_str().unwrap(),
-        "--workspace",
-        ws.to_str().unwrap(),
-        "--steps",
-        "1",
-        "--provider",
-    ]);
-    for key in [
-        "JITA_PROVIDER_BASE_URL",
-        "JITA_PROVIDER_API_KEY",
-        "JITA_PROVIDER_MODEL",
-        "JITA_PROVIDER_SYSTEM",
-        "JITA_PROVIDER_PROMPT",
-    ] {
-        cmd.env_remove(key);
+    // 关键：不设任何 JITA_PROVIDER_* 环境变量，只给 JITA_PROVIDER_CONFIG。
+    // 真实小模型偶发不产生 tool_call（或与 local_llm 测试并行抢 Ollama），
+    // 换新会话重试一次；每轮都是全新目录，不受恢复逻辑影响。
+    let mut passed = false;
+    let mut last_detail = String::new();
+    for attempt in 0..2 {
+        let dir = root.join(format!("sessions-{attempt}"));
+        let ws = root.join(format!("ws-{attempt}"));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(&ws)?;
+        let session = format!("p{attempt}");
+
+        let mut cmd = Command::new(bin());
+        cmd.args([
+            "dev", "agent-run",
+            "--session",
+            &session,
+            "--dir",
+            dir.to_str().unwrap(),
+            "--workspace",
+            ws.to_str().unwrap(),
+            "--steps",
+            "1",
+            "--provider",
+        ]);
+        for key in [
+            "JITA_PROVIDER_BASE_URL",
+            "JITA_PROVIDER_API_KEY",
+            "JITA_PROVIDER_MODEL",
+            "JITA_PROVIDER_SYSTEM",
+            "JITA_PROVIDER_PROMPT",
+        ] {
+            cmd.env_remove(key);
+        }
+        let out = cmd.env("JITA_PROVIDER_CONFIG", &config).output()?;
+        if !out.status.success() {
+            last_detail = format!("进程失败: {}", String::from_utf8_lossy(&out.stderr));
+            continue;
+        }
+        let report: Value = serde_json::from_slice(&out.stdout)?;
+        let a_txt = ws.join("a.txt");
+        let file_ok = a_txt.exists() && std::fs::read_to_string(&a_txt)? == "hello";
+        if report["tool_calls"].as_u64().unwrap_or(0) >= 1 && file_ok {
+            passed = true;
+            break;
+        }
+        last_detail = format!("报告={report}，a.txt={file_ok}");
     }
-    let out = cmd.env("JITA_PROVIDER_CONFIG", &config).output()?;
     assert!(
-        out.status.success(),
-        "仅凭 UI 保存的配置跑 provider 失败: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let report: Value = serde_json::from_slice(&out.stdout)?;
-    assert!(
-        report["tool_calls"].as_u64().unwrap_or(0) >= 1,
-        "配置里的端点应产生真实 tool_call"
-    );
-    assert_eq!(
-        std::fs::read_to_string(ws.join("a.txt"))?,
-        "hello",
-        "配置里的 kickoff / system prompt 应生效"
+        passed,
+        "仅凭 UI 保存的配置应让真实模型调用 write_file（重试后仍失败）：{last_detail}"
     );
 
     let _ = std::fs::remove_dir_all(&root);

@@ -13,9 +13,9 @@
 //! 登录状态跨 Chromium 重启的「不用重登」由 tests/checkpoint.rs 单独验收。
 
 use anyhow::Result;
-use harness_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
-use harness_protocol::{Record, RecordKind, encode_frame};
-use harness_core::{
+use jita_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter};
+use jita_protocol::{Record, RecordKind, encode_frame};
+use jita_core::{
     checkpoint::Checkpointer,
     iroh_repl::{bind_driver, bind_standby, send_all, serve_all},
     log_path,
@@ -32,7 +32,7 @@ fn now_ms() -> u64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn driver_outage_is_taken_over_within_30_seconds() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "harness-drill-{}-{}",
+        "jita-drill-{}-{}",
         std::process::id(),
         now_ms()
     ));

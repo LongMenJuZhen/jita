@@ -2,7 +2,7 @@
 //! `jita status`、daemon 的 `ListSessions`、GUI 初始状态共用这一份。
 
 use anyhow::Result;
-use harness_core::session_log;
+use jita_core::session_log;
 use std::path::Path;
 
 use super::LOCAL_NODE;

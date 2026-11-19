@@ -8,14 +8,14 @@
 # 每项都是真实跑测试，不是静态清单；`cargo test --workspace` 是并集。
 # 新设计（PR #4）：MVP 只有 M0-M5 六步；统一模型服务/显存调度/按任务路由
 # 属于「MVP 之后」，其已有代码的回归测试并入 M2，不再单列 M6 门槛。
-# crates/core 与 crates/svc-session 分层后，框架核心的单元测试由 harness-core 跑。
+# crates/core 与 crates/svc-session 分层后，框架核心的单元测试由 jita-core 跑。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 declare -A GATE=(
   [M0]="cargo test -p jita --test failover -- --nocapture ; cargo test -p jita --test gdk_failover -- --nocapture ; cargo test -p jita --test local_llm -- --nocapture ; cargo test -p jita --test provider_config -- --nocapture"
   [M1]="cargo test -p jita --test checkpoint -- --nocapture ; cargo test -p jita --test single_device -- --nocapture"
-  [M2]="cargo test -p harness-core --lib replication -- --nocapture ; cargo test -p harness-core --lib iroh_repl -- --nocapture ; cargo test -p harness-core --lib local_models -- --nocapture ; cargo test -p jita --test local_models -- --nocapture"
+  [M2]="cargo test -p jita-core --lib replication -- --nocapture ; cargo test -p jita-core --lib iroh_repl -- --nocapture ; cargo test -p jita-local-models --lib -- --nocapture ; cargo test -p jita --test local_models -- --nocapture"
   [M3]="cargo test -p jita --test handover -- --nocapture ; cargo test -p jita --test netns_failover -- --nocapture ; cargo test -p jita --test failover_drill -- --nocapture ; cargo test -p jita --test side_effect -- --nocapture"
   [M4]="cargo test -p jita --test m4_credentials -- --nocapture ; cargo test -p jita --test env -- --nocapture"
   [M5]="cargo test -p jita --test direct -- --nocapture ; cargo test -p jita --test window -- --nocapture ; cargo test -p jita --lib -- --nocapture"

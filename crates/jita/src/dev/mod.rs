@@ -1,9 +1,9 @@
 //! 开发 / 验收子命令的实现（文档 11：原 m0-run / gdk-run / … 改名收进 `dev`）。
 //!
-//! 只做参数消费与输出格式，逻辑都在 `harness-core` / `harness-session`。
+//! 只做参数消费与输出格式，逻辑都在 `jita-core` / `jita-session`。
 
 use anyhow::{Context, Result};
-use harness_protocol::RecordKind;
+use jita_protocol::RecordKind;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -18,7 +18,7 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             steps,
             step_delay_ms,
         } => {
-            let report = harness_session::run_m0(&harness_session::M0Config {
+            let report = jita_session::run_m0(&jita_session::M0Config {
                 dir,
                 session_id: session,
                 workspace,
@@ -56,7 +56,7 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             let report = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
-                .block_on(harness_session::gdk::run_gdk(&harness_session::M0Config {
+                .block_on(jita_session::gdk::run_gdk(&jita_session::M0Config {
                     dir,
                     session_id: session,
                     workspace,
@@ -79,7 +79,7 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             );
         }
         DevCommand::Replay { session, dir } => {
-            let rp = harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
+            let rp = jita_core::session_log::replay(&jita_core::log_path(&dir, &session))?;
             let mut intents: BTreeMap<String, usize> = BTreeMap::new();
             let mut results: BTreeMap<String, usize> = BTreeMap::new();
             for r in &rp.records {
@@ -113,8 +113,8 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             dir,
             workspace,
         } => {
-            let rp = harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
-            let cp = harness_core::checkpoint::Checkpointer::new(&workspace, &dir)?;
+            let rp = jita_core::session_log::replay(&jita_core::log_path(&dir, &session))?;
+            let cp = jita_core::checkpoint::Checkpointer::new(&workspace, &dir)?;
             let current = cp.snapshot()?;
             let last = rp.records.iter().rev().find_map(|r| r.workspace.clone());
             println!(
@@ -133,13 +133,13 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             dir,
             workspace,
         } => {
-            use harness_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
-            use harness_core::container::ContainerSession;
+            use jita_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
+            use jita_core::container::ContainerSession;
             let c = ContainerSession::new(&session, &workspace, &dir);
             c.ensure()?;
             let bm = BrowserManager::new(c, &dir, DEFAULT_POOL_KEY)?;
             let rp =
-                harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
+                jita_core::session_log::replay(&jita_core::log_path(&dir, &session))?;
             let b = rp
                 .records
                 .iter()
@@ -162,13 +162,13 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             dir,
             workspace,
         } => {
-            use harness_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
-            use harness_core::container::ContainerSession;
+            use jita_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
+            use jita_core::container::ContainerSession;
             let c = ContainerSession::new(&session, &workspace, &dir);
             c.ensure()?;
             let bm = BrowserManager::new(c, &dir, DEFAULT_POOL_KEY)?;
             let rp =
-                harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
+                jita_core::session_log::replay(&jita_core::log_path(&dir, &session))?;
             let b = rp
                 .records
                 .iter()
@@ -195,8 +195,8 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             lease_epoch,
             delay_ms,
         } => {
-            use harness_protocol::SideEffectClass;
-            use harness_core::side_effect::{GateClient, RemoteState};
+            use jita_protocol::SideEffectClass;
+            use jita_core::side_effect::{GateClient, RemoteState};
             let side = if class == "verifiable" {
                 SideEffectClass::ExternalVerifiable
             } else {
@@ -214,14 +214,14 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             println!("{}", json!({ "ok": true, "key": key }));
         }
         DevCommand::Tui { session, dir } => {
-            let rp = harness_core::session_log::replay(&harness_core::log_path(&dir, &session))?;
+            let rp = jita_core::session_log::replay(&jita_core::log_path(&dir, &session))?;
             render_timeline(&session, &rp.records);
         }
     }
     Ok(())
 }
 
-fn render_timeline(session: &str, records: &[harness_protocol::Record]) {
+fn render_timeline(session: &str, records: &[jita_protocol::Record]) {
     let epoch = records.last().map(|r| r.epoch).unwrap_or(0);
     println!("┌─ session {session} · epoch {epoch} · seq {} ─", records.len());
     for r in records.iter().rev().take(24).rev() {

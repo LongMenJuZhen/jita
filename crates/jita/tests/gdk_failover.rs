@@ -38,7 +38,7 @@ fn replay(dir: &str, session: &str) -> Result<Value> {
 #[test]
 fn gdk_state_machine_survives_100_kills() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "harness-gdk-{}-{}",
+        "jita-gdk-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

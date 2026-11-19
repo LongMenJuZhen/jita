@@ -11,7 +11,7 @@
 //! 在接真实 git 协议时替换这一层）。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::{Epoch, MAGIC, Record, Seq, decode_frame};
+use jita_protocol::{Epoch, MAGIC, Record, Seq, decode_frame};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -311,12 +311,12 @@ impl StandbyReplicator {
 mod tests {
     use super::*;
     use crate::session_log::SessionLog;
-    use harness_protocol::{RecordKind, SideEffectClass, encode_frame};
+    use jita_protocol::{RecordKind, SideEffectClass, encode_frame};
     use serde_json::json;
 
     fn tmp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "harness-repl-{}-{}-{}",
+            "jita-repl-{}-{}-{}",
             name,
             std::process::id(),
             std::time::SystemTime::now()
@@ -438,7 +438,7 @@ mod tests {
 
         // 旧 driver 没死透，继续推 epoch 3 的批次
         let next = stb.last_seq();
-        let stale_frame = encode_frame(&harness_protocol::Record::new(
+        let stale_frame = encode_frame(&jita_protocol::Record::new(
             next,
             3,
             "s1",

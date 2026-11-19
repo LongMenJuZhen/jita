@@ -120,7 +120,7 @@ fn cli_json(args: &[&str], envs: &[(&str, String)]) -> Result<Value> {
 #[test]
 fn real_provider_http_calls_drive_the_agent_loop() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "harness-provider-{}-{}",
+        "jita-provider-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
