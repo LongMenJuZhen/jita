@@ -18,7 +18,7 @@
 - **凭据同步**：池内节点共享凭据，陌生机器要经过验证才能入池。
 - **客户端**：原生 Rust 桌面程序，不套浏览器，用来看进度、发指令、收通知。
 - **不依赖 Radius**：多机时 coordinator 部署在你自己的 Cloudflare 账号下。已决定接受对 Cloudflare 的依赖，它就算是单点，也比个人设备可靠。但会话内容不上云，只在自己的节点之间同步。
-- **纯 Rust**：节点侧只有一个 `harnessd` 二进制，coordinator 用 workers-rs 编译成 WASM。这只约束我们自己写的程序：agent 在容器里用什么语言和工具都不限，服务的推理后端也不限。
+- **纯 Rust**：节点侧只有一个 `jita` 二进制，coordinator 用 workers-rs 编译成 WASM。这只约束我们自己写的程序：agent 在容器里用什么语言和工具都不限，服务的推理后端也不限。
 
 ### MVP 非目标
 
@@ -36,10 +36,10 @@
 | 术语 | 含义 |
 | --- | --- |
 | pool（池） | 一组互相信任的节点，加一个仲裁者。一个人通常只有一个池。单机时池里只有一个节点。 |
-| node（节点） | 池里的一台 Linux 机器，或者 mac 上的 Linux VM。节点上跑 `harnessd` 守护进程。 |
+| node（节点） | 池里的一台 Linux 机器，或者 mac 上的 Linux VM。节点上跑 `jita` 守护进程。 |
 | 框架 | 管理节点和服务的那一层：名册、租约、复制、放置、路由、凭据、通知。 |
 | 服务 | 跑在节点上、干具体活的东西，按[服务契约](10-services.md)接入框架。agent 会话是第一个服务。 |
-| 仲裁者（arbiter） | 发租约、维护名册的逻辑。单机时内置在 harnessd 里（本地仲裁）；多机时跑在 Cloudflare 上（coordinator）。两者是同一份代码。 |
+| 仲裁者（arbiter） | 发租约、维护名册的逻辑。单机时内置在 jita 里（本地仲裁）；多机时跑在 Cloudflare 上（coordinator）。两者是同一份代码。 |
 | coordinator | 多机时的仲裁者：跑在 Cloudflare 上的服务（Workers + Durable Objects），不需要自己的服务器。只负责仲裁租约、维护节点名册、为客户端中继加密流量，不存任何会话内容。 |
 | session（会话） | agent 会话服务的一个实例：一条只追加的会话日志（seq 单调递增），加一个工作区和一份浏览器状态。 |
 | driver | 此刻写某个有状态服务实例（如某个会话）的那个节点。同一时刻只有一个 driver。 |
@@ -66,7 +66,7 @@
 ```mermaid
 flowchart TB
     client["客户端（egui）"]
-    subgraph fw["框架层（harnessd 核心 + 仲裁者）"]
+    subgraph fw["框架层（jita 核心 + 仲裁者）"]
         direction LR
         roster["名册与能力"]
         lease["租约与 epoch"]
@@ -94,16 +94,16 @@ flowchart TB
 
 | 形态 | 仲裁者 | 需要 Cloudflare | 能力 |
 | --- | --- | --- | --- |
-| **单机** | 本地仲裁，内置在 harnessd 里，状态存本地 SQLite | 否 | 除替补和复制外全部可用：检查点、崩溃恢复、浏览器、本地模型、客户端 |
+| **单机** | 本地仲裁，内置在 jita 里，状态存本地 SQLite | 否 | 除替补和复制外全部可用：检查点、崩溃恢复、浏览器、本地模型、客户端 |
 | **多机** | coordinator，跑在 Cloudflare Durable Objects 里 | 是 | 全部，包括自动替补 |
 
-仲裁逻辑（租约状态机、epoch、名册）写在一个不依赖运行时的 crate 里，同一份代码在单机时编进 harnessd，在多机时编译成 WASM 跑在 DO 里。从单机升级到多机：创建 coordinator，把本地的 epoch 和名册迁过去，之后流程和多机一致。
+仲裁逻辑（租约状态机、epoch、名册）写在一个不依赖运行时的 crate 里，同一份代码在单机时编进 jita，在多机时编译成 WASM 跑在 DO 里。从单机升级到多机：创建 coordinator，把本地的 epoch 和名册迁过去，之后流程和多机一致。
 
-单机时只有一个节点，租约永远归它，epoch 只在 harnessd 重启时加 1。外部操作不用等副本确认，客户端提示"单机，没有副本"。
+单机时只有一个节点，租约永远归它，epoch 只在 jita 重启时加 1。外部操作不用等副本确认，客户端提示"单机，没有副本"。
 
 ### 多机架构
 
-系统分三部分：仲裁者（多机时是 Cloudflare 上的 coordinator），每台节点上一个 Rust 写的 `harnessd`，以及一个原生客户端。三部分都用 Rust 写，框架核心和服务都在 harnessd 里。Cloudflare 只管"谁能写"：租约、名册和中继。"写了什么"，即会话日志、工作区快照、浏览器状态和凭据密文，只在节点之间点对点同步，不上云。
+系统分三部分：仲裁者（多机时是 Cloudflare 上的 coordinator），每台节点上一个 Rust 写的 `jita`，以及一个原生客户端。三部分都用 Rust 写，框架核心和服务都在 jita 里。Cloudflare 只管"谁能写"：租约、名册和中继。"写了什么"，即会话日志、工作区快照、浏览器状态和凭据密文，只在节点之间点对点同步，不上云。
 
 ```mermaid
 flowchart TB
@@ -113,10 +113,10 @@ flowchart TB
         pdo["PoolDO：节点名册、证书公钥、配对请求"]
     end
     subgraph mac["node：mac 上的 Linux VM（当前 driver，epoch 3）"]
-        mh["harnessd：框架核心 + 服务"]
+        mh["jita：框架核心 + 服务"]
     end
     subgraph pc["node：pc（热备，接管后拿到 epoch 4）"]
-        ph["harnessd：接收副本，拒收旧 epoch"]
+        ph["jita：接收副本，拒收旧 epoch"]
     end
     client <-- "iroh 直连；打洞失败时经中继" --> mh
     client -. "租约状态、通知" .- cf
@@ -129,10 +129,10 @@ flowchart TB
 
 | 组件 | 语言 | 自己写的部分 | 直接复用的部分 |
 | --- | --- | --- | --- |
-| 仲裁逻辑 | Rust，不依赖运行时 | 租约状态机、epoch、名册；单机时编进 harnessd，多机时编进 coordinator | — |
+| 仲裁逻辑 | Rust，不依赖运行时 | 租约状态机、epoch、名册；单机时编进 jita，多机时编进 coordinator | — |
 | coordinator | Rust（workers-rs，编译为 WASM） | 把仲裁逻辑接到 DO 存储和 alarm 上；客户端中继 | Durable Objects |
-| harnessd · 框架核心 | Rust | 心跳与续约、点对点复制（会话批次、git 快照、浏览器状态、凭据密文）、放置、路由、容器管理、凭据注入 | iroh（P2P QUIC）、git、podman、redb |
-| harnessd · agent 会话服务 | Rust | 会话日志、工具、TUI、快照与还原、接管时的恢复逻辑、`git`/`gh` 包装的后端 | goose-agent、goose-providers、goose-context-management、ratatui |
+| jita · 框架核心 | Rust | 心跳与续约、点对点复制（会话批次、git 快照、浏览器状态、凭据密文）、放置、路由、容器管理、凭据注入 | iroh（P2P QUIC）、git、podman、redb |
+| jita · agent 会话服务 | Rust | 会话日志、工具、TUI、快照与还原、接管时的恢复逻辑、`git`/`gh` 包装的后端 | goose-agent、goose-providers、goose-context-management、ratatui |
 | 客户端 | Rust 原生（egui + wgpu） | 桌面界面，作为 iroh 节点直连节点，在本地解密 | 无 |
 
 Cloudflare 上只有两类 Durable Object：
@@ -140,7 +140,7 @@ Cloudflare 上只有两类 Durable Object：
 - **SessionDO**：每个有状态服务实例（如每个会话）一个。存租约、epoch 和各节点上报的副本 seq；客户端打洞失败时为它中继。中继的是端到端加密的数据，不落盘。DO 内部单线程执行，仲裁天然是串行的。
 - **PoolDO**：整个池一个。存节点名册、节点能力、证书公钥和配对请求。
 
-节点之间用 iroh 组网，它能打洞穿透 NAT，打不通时走中继。agent 循环基于 goose-agent 的状态机，跑在 harnessd 里，每个会话一个 tokio 任务，只在节点持有该会话的租约时运行。工具调用通过 `podman exec` 在该会话的容器里执行，一个会话对应一个容器。
+节点之间用 iroh 组网，它能打洞穿透 NAT，打不通时走中继。agent 循环基于 goose-agent 的状态机，跑在 jita 里，每个会话一个 tokio 任务，只在节点持有该会话的租约时运行。工具调用通过 `podman exec` 在该会话的容器里执行，一个会话对应一个容器。
 
 ### 为什么用 goose-agent
 

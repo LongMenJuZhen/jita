@@ -33,8 +33,8 @@
 
 1. **节点上报能力**：入池时上报硬件（显卡型号、显存）和能跑的模型，写进节点名册。
 2. **统一接口**：每个容器里提供一个本地地址，接口仿照 OpenAI 的格式（对话补全、语音转文字、文字转语音、生成图片）。很多现成工具认这个格式，agent 用什么语言调都行。
-3. **harnessd 转发**：容器里的请求先到本机 harnessd，再经 iroh 转给装了该模型的节点。会话跑在 mac 上也能用 pc 的显卡。
-4. **推理后端用现成的**：例如 Ollama / llama.cpp 跑 LLM，whisper.cpp / sherpa-onnx 做语音转文字，Piper / Kokoro 做语音合成，stable-diffusion.cpp / ComfyUI 画图。这一层不要求 Rust，harnessd 只负责启动、停止和转发。
+3. **jita 转发**：容器里的请求先到本机 jita，再经 iroh 转给装了该模型的节点。会话跑在 mac 上也能用 pc 的显卡。
+4. **推理后端用现成的**：例如 Ollama / llama.cpp 跑 LLM，whisper.cpp / sherpa-onnx 做语音转文字，Piper / Kokoro 做语音合成，stable-diffusion.cpp / ComfyUI 画图。这一层不要求 Rust，jita 只负责启动、停止和转发。
 5. **模型文件按内容寻址**：属于"仅本地缓存"。用 hash 标识，第一次用时从 Hugging Face 下载，或从池里已有该文件的节点点对点拉取（iroh 支持大文件传输）。不进检查点。
 6. **显存调度**：消费级显卡一次只放得下一两个模型，请求排队，闲置一段时间自动卸载。
 

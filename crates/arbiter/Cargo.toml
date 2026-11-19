@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 # 文档 01/10：仲裁逻辑（租约状态机、epoch、名册）写在不依赖运行时的 crate 里，
-# 同一份代码单机时编进 harnessd（本地仲裁），多机时编译成 WASM 跑在 coordinator。
+# 同一份代码单机时编进 jita（本地仲裁），多机时编译成 WASM 跑在 coordinator。
 # 不依赖 tokio / iroh / worker / goose。
 [dependencies]
 jita-protocol = { workspace = true }

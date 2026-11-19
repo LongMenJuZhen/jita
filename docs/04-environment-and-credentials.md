@@ -6,7 +6,7 @@
 
 - **定义**：项目里放一个 `.harness/env.toml`，或者直接复用 `devcontainer.json`。里面写镜像名，并用 digest 锁定版本。镜像要同时构建 arm64 和 x86-64 两个架构，因为 mac 是 arm64，pc 是 x86-64。
 - **镜像仓库**：MVP 用 GHCR。节点按 digest 拉取。
-- **运行时**：Linux 节点用 rootless podman。mac 上先起一个 Linux VM（Lima、OrbStack 或 Apple containerization），harnessd 跑在 VM 里面，整个 VM 就是一个节点。
+- **运行时**：Linux 节点用 rootless podman。mac 上先起一个 Linux VM（Lima、OrbStack 或 Apple containerization），jita 跑在 VM 里面，整个 VM 就是一个节点。
 - **挂载**：
     - `/workspace`：项目目录，参与检查点同步。
     - `/cache`：cargo、npm 等缓存，每台节点各自保留，不同步。
@@ -28,7 +28,7 @@
 
 ### 入池流程
 
-1. 在新机器上执行 `harnessd join https://<coordinator>`。终端会显示一个 6 位配对码，以及公钥指纹。
+1. 在新机器上执行 `jita join https://<coordinator>`。终端会显示一个 6 位配对码，以及公钥指纹。
 2. coordinator 把这个请求显示在客户端的待批准列表里。你核对配对码和指纹后批准。
 3. coordinator 签发节点证书。证书里包含公钥、名字、有效期，以及允许使用的凭据范围。
 4. 一个在线的老成员节点用新节点的 X25519 公钥，把池的数据密钥（DEK）重新包一份。coordinator 全程接触不到明文的 DEK。

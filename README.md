@@ -2,7 +2,7 @@
 
 Jita 把自己的设备组成一个 agent 环境池。只有一台设备时功能完整可用；有多台时，agent 在池里跑起来像在一台机器上，任一台掉线，另一台在约 30 秒内从最近的检查点接着跑。你在原生客户端上随时看进度、下指令。
 
-> 设计文档在 `docs/`，实现正按文档推进（当前进度见[里程碑](docs/07-milestones.md)）。
+> 设计文档在 `docs/`，实现按[里程碑](docs/07-milestones.md)推进。
 > 上一版实现（Slint 界面的脚本生成工具）在 git 历史里，最后一个提交是 `1a54956`。
 
 ## 快速开始
@@ -10,8 +10,22 @@ Jita 把自己的设备组成一个 agent 环境池。只有一台设备时功�
 需要 Rust（stable）+ cargo。单机开箱即用，不需要 Cloudflare、不需要联网。
 
 ```bash
+cargo run                      # 打开客户端窗口（默认带 GUI）
+cargo run -- daemon            # 无头节点，前台运行（Ctrl-C 退出）
+cargo run -- status            # 本机会话列表（driver / epoch / last_seq）
+cargo build -p jita --no-default-features   # 无图形依赖的构建（服务器 / 容器）
+```
+
+模型提供方两条路任选：环境变量 `JITA_PROVIDER_*`，或客户端里 `Ctrl+Shift+K`
+打开「凭据」页可视化配置（保存到 `~/.config/jita/provider.toml`，权限 0600，
+不经 Cloudflare；环境变量优先）。本地 Ollama 一键预设（qwen3.5）。没配端点
+时 agent 跑确定性脚本循环（不需要模型，适合先跑通 / 故障注入测试）。
+
+会话目录默认 `~/jita/sessions`（`JITA_SESSIONS_DIR` 可覆盖）。
+
+```bash
 # 跑一个 agent 会话（脚本模式，不需要任何模型）
-cargo run -p harnessd -- m0-run --session s1 \
+cargo run -- dev script-run --session s1 \
   --dir ~/jita/sessions --workspace ~/jita/ws --steps 5
 
 # 接本地小模型跑真实推理（需要本机 Ollama，如 qwen3.5:0.8b）
@@ -19,28 +33,21 @@ JITA_PROVIDER_BASE_URL=http://127.0.0.1:11434 \
 JITA_PROVIDER_MODEL=qwen3.5:0.8b \
 JITA_PROVIDER_SYSTEM='You MUST call the write_file tool with a relative filename. Never reply with plain text.' \
 JITA_PROVIDER_PROMPT='Write the text hello into a.txt using the write_file tool.' \
-cargo run -p harnessd -- gdk-run --session s1 \
+cargo run -- dev agent-run --session s1 \
   --dir ~/jita/sessions --workspace ~/jita/ws --steps 1 --provider
 
 # 终端里看会话时间线 / 摘要
-cargo run -p harnessd -- tui    --session s1 --dir ~/jita/sessions
-cargo run -p harnessd -- replay --session s1 --dir ~/jita/sessions
-
-# 原生客户端窗口（egui + wgpu，需要 X11/Wayland）
-cargo run -p harness-client --bin jita-client
-#   凭据配置页：Ctrl+Shift+K —— 可视化填写模型提供方端点，保存到
-#   ~/.config/jita/provider.toml（权限 0600，不经 Cloudflare），harnessd 会读取；
-#   环境变量 JITA_PROVIDER_* 优先级更高
+cargo run -- dev tui    --session s1 --dir ~/jita/sessions
+cargo run -- dev replay --session s1 --dir ~/jita/sessions
 ```
 
-模型配置两条路任选：`JITA_PROVIDER_*` 环境变量，或客户端「凭据」页保存的 `provider.toml`。
-没配端点时去掉 `--provider` 跑脚本模式（确定性循环，适合先跑通 / 故障注入测试）。
+`dev` 是开发与验收子命令（`--help` 里有完整清单），不面向最终用户。
 
 跑全部测试与里程碑门槛：
 
 ```bash
-cargo test --workspace            # 全量测试
-./scripts/verify-milestones.sh all  # docs/07 各里程碑验收门槛
+cargo test --workspace               # 全量测试
+./scripts/verify-milestones.sh all   # docs/07 各里程碑验收门槛
 ./scripts/verify-milestones.sh list  # 只列门槛与命令
 ```
 
@@ -58,6 +65,7 @@ cargo test --workspace            # 全量测试
 | [端侧模型服务](docs/06-local-models.md) | 本地小模型、语音转文字、文字转语音、AI 绘图 |
 | [里程碑](docs/07-milestones.md) | M0–M5，每步一个可自动化的验收门槛 |
 | [未决问题与风险](docs/08-open-questions.md) | 待验证的技术点和已接受的风险 |
+| [重整方案](docs/11-restructure-plan.md) | 仓库结构与入口的重整（已执行完毕） |
 
 建议阅读顺序：概览 → 服务模型 → 会话与替补 → 里程碑，其余按需。
 
@@ -65,9 +73,9 @@ cargo test --workspace            # 全量测试
 
 项目分两层：**框架**负责在设备之间同步和调度，**服务**干具体的活（agent 会话、本地模型、数据库等）。
 
-- **仲裁者**：只管"谁能写"——租约、节点名册。单机时内置在 harnessd 里；多机时是 Cloudflare 上的 coordinator（Workers + Durable Objects，Rust 编译为 WASM），同一份代码。不存任何会话内容。
-- **harnessd**（每台节点一个 Rust 二进制）：框架核心（名册、租约、点对点复制、放置、路由、容器、凭据）加上各个服务，第一个服务是 agent 会话（基于 goose 的 GDK）。
-- **客户端**（原生 Rust，egui + wgpu）：作为 iroh 节点直连池里的节点。
+- **仲裁者**：只管"谁能写"——租约、节点名册。单机时内置在 `jita` 里；多机时是 Cloudflare 上的 coordinator（Workers + Durable Objects，Rust 编译为 WASM），同一份代码。不存任何会话内容。
+- **`jita`**（唯一的用户二进制）：每台节点一个进程，组装框架核心（`jita-core`）、仲裁者（`jita-arbiter`）和各服务（agent 会话基于 goose 的 GDK、端侧模型）；GUI 是 feature，桌面默认开，`--no-default-features` 即无头构建。
+- **客户端**：与节点同进程的窗口，或另一台机器上经 iroh 直连。
 
 会话日志、工作区快照、浏览器状态和凭据密文只在你自己的机器之间点对点同步，不上云。
 
@@ -76,12 +84,12 @@ cargo test --workspace            # 全量测试
 | crate | 职责 |
 | --- | --- |
 | `crates/protocol` | 协议类型（会话日志帧、通知、配置契约），可编译到 WASM |
-| `crates/arbiter` | 仲裁逻辑（租约、epoch、名册 + 单机本地仲裁 SQLite），单机编进 harnessd、多机编成 WASM 同一份代码 |
-| `crates/core` | 框架核心：会话日志、恢复、复制、容器、环境、凭据、浏览器状态、外部副作用闸门（不依赖 goose） |
-| `crates/svc-session` | agent 会话服务（goose 的 GDK：agent 循环、模型客户端、对话压缩） |
-| `crates/harnessd` | 节点守护进程，组装框架核心 + 仲裁者 + 各服务 |
-| `crates/coordinator` / `crates/coordinator-worker` | Cloudflare Workers + Durable Objects 包装（多机形态） |
-| `crates/client` | 原生客户端（egui + wgpu），指令收件箱、凭据配置页 |
+| `crates/arbiter` | 仲裁逻辑（租约、epoch、名册 + 单机本地仲裁 SQLite），native / WASM 同一份代码 |
+| `crates/core` | 框架核心：会话日志、恢复、复制、容器、环境、凭据、浏览器状态、外部副作用闸门、配置读写（不依赖 goose） |
+| `crates/svc-session` | agent 会话服务（goose 的 GDK：agent 循环、模型客户端） |
+| `crates/svc-local-models` | 端侧模型服务（内容寻址仓库、显存调度、iroh 推理转发） |
+| `crates/jita` | 唯一的用户二进制：节点 + 可选 GUI（feature `gui`）；`link`（客户端控制面）、`node`（本机节点 / daemon）、`dev`（验收子命令） |
+| `crates/worker` | Cloudflare Workers + Durable Objects（多机形态的 coordinator） |
 
 ## 许可证
 
