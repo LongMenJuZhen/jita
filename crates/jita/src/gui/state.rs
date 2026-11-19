@@ -1,0 +1,448 @@
+//! 状态与消息（Elm）：`State` / `Message` / `update`。
+//! 界面不持有 agent 状态，只投影节点日志；没有界面单元测试（按用户决定）。
+
+use iced::{Task, keyboard};
+use jita_core::config::{SettingsState, load as load_config, save as save_config};
+use jita_protocol::ProviderSettings;
+use std::path::PathBuf;
+
+use crate::gui::node::{NodeHandle, TimelineRow};
+use crate::link::SessionSummary;
+use crate::node::default_sessions_dir;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    None,
+    NewSession,
+    Settings,
+}
+
+pub struct State {
+    pub node: NodeHandle,
+    pub sessions: Vec<SessionSummary>,
+    pub selected: Option<String>,
+    pub timeline: Vec<TimelineRow>,
+    pub draft: String,
+    pub overlay: Overlay,
+    pub settings: SettingsState,
+    pub new_title: String,
+    pub new_workspace: String,
+    pub notice: Option<String>,
+    pub inspector_open: bool,
+    pub config_path: PathBuf,
+    pub config_source: String,
+    /// 命令面板式的提示（composer 里输入 / 时）
+    pub slash_hint: bool,
+}
+
+impl State {
+    pub fn new() -> Self {
+        let dir = default_sessions_dir();
+        let config_path = jita_protocol::provider_config_path();
+        let mut settings = SettingsState::load_default();
+        let config_source = source_label(&settings.settings, &config_path);
+        let sessions = crate::node::scan::scan_sessions(&dir).unwrap_or_default();
+        let selected = sessions.first().map(|s| s.session_id.clone());
+        let timeline = selected
+            .as_deref()
+            .map(|s| NodeHandle::new(dir.clone()).timeline(s))
+            .unwrap_or_default();
+        settings.status.clear();
+        Self {
+            node: NodeHandle::new(dir),
+            sessions,
+            selected,
+            timeline,
+            draft: String::new(),
+            overlay: Overlay::None,
+            settings,
+            new_title: String::new(),
+            new_workspace: String::new(),
+            notice: None,
+            inspector_open: false,
+            config_path,
+            config_source,
+            slash_hint: false,
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.node.child.is_some()
+    }
+
+    pub fn selected_epoch(&self) -> u64 {
+        self.sessions
+            .iter()
+            .find(|s| Some(&s.session_id) == self.selected.as_ref())
+            .map(|s| s.epoch)
+            .unwrap_or(0)
+    }
+
+    pub fn configured(&self) -> bool {
+        self.settings.settings.enabled && !self.settings.settings.base_url.trim().is_empty()
+    }
+
+    pub fn refresh(&mut self) {
+        self.sessions = self.node.sessions();
+        if let Some(session) = self.selected.as_deref() {
+            self.timeline = self.node.timeline(session);
+        }
+        if self.selected.is_none() {
+            self.timeline.clear();
+        }
+    }
+}
+
+fn source_label(settings: &ProviderSettings, _path: &PathBuf) -> String {
+    if std::env::var("JITA_PROVIDER_BASE_URL")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        "环境变量优先".into()
+    } else if settings.enabled && !settings.base_url.trim().is_empty() {
+        "本机文件".into()
+    } else {
+        "未配置 · 脚本模式".into()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Tick,
+    Event(iced::Event),
+    Draft(String),
+    Submit,
+    StopTurn,
+    SelectSession(String),
+    ToggleInspector,
+    OpenNewSession,
+    NewTitle(String),
+    NewWorkspace(String),
+    CreateSession,
+    OpenSettings,
+    CloseOverlay,
+    SettingsEnabled(bool),
+    SettingsBaseUrl(String),
+    SettingsApiKey(String),
+    SettingsModel(String),
+    SettingsSystem(String),
+    SettingsKickoff(String),
+    SettingsToggleKey,
+    SettingsPreset,
+    SettingsFromEnv,
+    SettingsSave,
+    SettingsReload,
+    SettingsTest,
+    Approve,
+    Reject,
+    Noop,
+}
+
+pub fn update(state: &mut State, message: Message) -> Task<Message> {
+    match message {
+        Message::Tick => {
+            let exited = state.node.poll_exited();
+            let before = state.timeline.len();
+            let sessions_before = state.sessions.len();
+            state.refresh();
+            if exited {
+                state.notice = Some("任务已结束".into());
+                // 会话状态由日志决定，无需额外写状态
+            }
+            let _ = (before, sessions_before);
+            Task::none()
+        }
+        Message::Event(event) => handle_event(state, event),
+        Message::Draft(text) => {
+            state.slash_hint = text.starts_with('/');
+            state.draft = text;
+            Task::none()
+        }
+        Message::Submit => submit(state),
+        Message::StopTurn => {
+            if state.running() {
+                state.node.stop();
+                state.notice = Some("已停止 · 已提交的步骤不会重复".into());
+                state.refresh();
+            } else {
+                state.notice = Some("当前没有在跑的任务".into());
+            }
+            Task::none()
+        }
+        Message::SelectSession(id) => {
+            state.selected = Some(id);
+            state.refresh();
+            Task::none()
+        }
+        Message::ToggleInspector => {
+            state.inspector_open = !state.inspector_open;
+            Task::none()
+        }
+        Message::OpenNewSession => {
+            let n = state.sessions.len() + 1;
+            state.new_title = format!("任务 {n}");
+            state.new_workspace = default_workspace(&state.new_title).display().to_string();
+            state.overlay = Overlay::NewSession;
+            Task::none()
+        }
+        Message::NewTitle(text) => {
+            let ws = default_workspace(&text);
+            state.new_workspace = ws.display().to_string();
+            state.new_title = text;
+            Task::none()
+        }
+        Message::NewWorkspace(text) => {
+            state.new_workspace = text;
+            Task::none()
+        }
+        Message::CreateSession => create_session(state),
+        Message::OpenSettings => {
+            state.overlay = Overlay::Settings;
+            state.settings.status.clear();
+            Task::none()
+        }
+        Message::CloseOverlay => {
+            state.overlay = Overlay::None;
+            Task::none()
+        }
+        Message::SettingsEnabled(v) => {
+            state.settings.settings.enabled = v;
+            Task::none()
+        }
+        Message::SettingsBaseUrl(v) => {
+            state.settings.settings.base_url = v;
+            Task::none()
+        }
+        Message::SettingsApiKey(v) => {
+            state.settings.settings.api_key = v;
+            Task::none()
+        }
+        Message::SettingsModel(v) => {
+            state.settings.settings.model = v;
+            Task::none()
+        }
+        Message::SettingsSystem(v) => {
+            state.settings.settings.system_prompt = v;
+            Task::none()
+        }
+        Message::SettingsKickoff(v) => {
+            state.settings.settings.kickoff_prompt = v;
+            Task::none()
+        }
+        Message::SettingsToggleKey => {
+            state.settings.show_api_key = !state.settings.show_api_key;
+            Task::none()
+        }
+        Message::SettingsPreset => {
+            state.settings.apply_ollama_preset();
+            Task::none()
+        }
+        Message::SettingsFromEnv => {
+            state.settings.fill_from_env();
+            Task::none()
+        }
+        Message::SettingsSave => {
+            match save_config(&state.config_path, &state.settings.settings)
+                .and_then(|_| state.settings.validate())
+            {
+                Ok(()) => {
+                    state.settings.note(true, format!("已保存到 {}", state.config_path.display()));
+                    state.config_source = source_label(&state.settings.settings, &state.config_path);
+                }
+                Err(e) => state.settings.note(false, format!("保存失败：{e}")),
+            }
+            Task::none()
+        }
+        Message::SettingsReload => {
+            match load_config(&state.config_path) {
+                Ok(s) => {
+                    state.settings.settings = s;
+                    state.settings.note(true, "已从本机配置重新载入");
+                    state.config_source = source_label(&state.settings.settings, &state.config_path);
+                }
+                Err(e) => state.settings.note(false, format!("载入失败：{e}")),
+            }
+            Task::none()
+        }
+        Message::SettingsTest => {
+            state.settings.test_connection();
+            Task::none()
+        }
+        Message::Approve | Message::Reject => {
+            // 外部操作卡片：脚本模式不产生外部步骤，保留快捷键位置（后续接入）
+            state.notice = Some("当前没有待批准的外部操作".into());
+            Task::none()
+        }
+        Message::Noop => Task::none(),
+    }
+}
+
+fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return Task::none();
+    };
+    let cmd = modifiers.contains(keyboard::Modifiers::COMMAND);
+    let shift = modifiers.contains(keyboard::Modifiers::SHIFT);
+
+    // Esc 关闭浮层（优先级最高）
+    if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+        if state.overlay != Overlay::None {
+            state.overlay = Overlay::None;
+        } else {
+            state.draft.clear();
+        }
+        return Task::none();
+    }
+    if cmd && shift && char_is(&key, 'k') {
+        state.overlay = if state.overlay == Overlay::Settings {
+            Overlay::None
+        } else {
+            Overlay::Settings
+        };
+        return Task::none();
+    }
+    if cmd && char_is(&key, 'n') {
+        return update(state, Message::OpenNewSession);
+    }
+    if cmd && char_is(&key, '.') {
+        return update(state, Message::StopTurn);
+    }
+    if cmd && char_is(&key, '\\') {
+        return update(state, Message::ToggleInspector);
+    }
+    // 文本输入焦点在浮层 / composer 时，字符键不应触发 A / R / 数字切换
+    let typing = state.overlay != Overlay::None || !state.draft.is_empty();
+    if !typing {
+        if char_is(&key, 'a') {
+            return update(state, Message::Approve);
+        }
+        if char_is(&key, 'r') {
+            return update(state, Message::Reject);
+        }
+        if let Some(n) = digit(&key) {
+            if let Some(s) = state.sessions.get(n.saturating_sub(1)) {
+                return update(state, Message::SelectSession(s.session_id.clone()));
+            }
+        }
+    }
+    Task::none()
+}
+
+fn char_is(key: &keyboard::Key, c: char) -> bool {
+    match key {
+        keyboard::Key::Character(s) => s.eq_ignore_ascii_case(&c.to_string()),
+        _ => false,
+    }
+}
+
+fn digit(key: &keyboard::Key) -> Option<usize> {
+    match key {
+        keyboard::Key::Character(s) => s.parse::<usize>().ok().filter(|n| (1..=9).contains(n)),
+        _ => None,
+    }
+}
+
+fn submit(state: &mut State) -> Task<Message> {
+    let task = state.draft.trim().to_owned();
+    if task.is_empty() {
+        return Task::none();
+    }
+    // `/` 命令：新建会话 / 停止 / 凭据
+    if let Some(cmd) = task.strip_prefix('/') {
+        state.draft.clear();
+        return match cmd.trim() {
+            "new" | "n" => update(state, Message::OpenNewSession),
+            "stop" | "s" => update(state, Message::StopTurn),
+            "settings" | "config" => update(state, Message::OpenSettings),
+            _ => {
+                state.notice = Some(format!("未知命令 /{cmd}"));
+                Task::none()
+            }
+        };
+    }
+    if state.selected.is_none() {
+        state.notice = Some("先按 ⌘N 新建一个会话".into());
+        return Task::none();
+    }
+    let session = state.selected.clone().unwrap();
+    let workspace = workspace_for(state, &session);
+    let provider = state.configured();
+    match state.node.start(&session, &workspace, 6, provider, &task) {
+        Ok(()) => {
+            state.draft.clear();
+            state.slash_hint = false;
+            state.notice = Some(if provider {
+                "任务已下发 · 真实模型".into()
+            } else {
+                "任务已下发 · 脚本模式（未配置模型）".into()
+            });
+            // 立刻给一次刷新，让用户消息尽快出现
+            state.refresh();
+        }
+        Err(e) => state.notice = Some(format!("启动失败：{e}")),
+    }
+    Task::none()
+}
+
+fn create_session(state: &mut State) -> Task<Message> {
+    let title = state.new_title.trim().to_owned();
+    if title.is_empty() {
+        state.notice = Some("给会话起个名字".into());
+        return Task::none();
+    }
+    let id = slug(&title, state.sessions.len());
+    let workspace = if state.new_workspace.trim().is_empty() {
+        default_workspace(&title)
+    } else {
+        PathBuf::from(state.new_workspace.trim())
+    };
+    // 会话目录先建好；日志由子进程的 dev 入口创建
+    let _ = std::fs::create_dir_all(&state.node.dir);
+    let _ = std::fs::create_dir_all(&workspace);
+    state.selected = Some(id.clone());
+    state.overlay = Overlay::None;
+    state.draft.clear();
+    state.notice = Some(format!("已新建「{title}」· 在下方输入任务并回车"));
+    state.refresh();
+    remember_workspace(state, &id, &workspace);
+    Task::none()
+}
+
+fn slug(title: &str, n: usize) -> String {
+    let ascii: String = title
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(24)
+        .collect();
+    if ascii.is_empty() {
+        format!("s{}", n + 1)
+    } else {
+        format!("{}-{}", ascii.to_ascii_lowercase(), n + 1)
+    }
+}
+
+fn default_workspace(title: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("jita").join("ws").join(slug(title, 0))
+}
+
+fn workspace_for(state: &State, session: &str) -> PathBuf {
+    let file = state.node.dir.join(format!("{session}.workspace"));
+    std::fs::read_to_string(&file)
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| default_workspace(session))
+}
+
+fn remember_workspace(state: &State, session: &str, workspace: &std::path::Path) {
+    let _ = std::fs::write(
+        state.node.dir.join(format!("{session}.workspace")),
+        workspace.display().to_string(),
+    );
+}

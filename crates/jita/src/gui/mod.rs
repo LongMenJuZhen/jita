@@ -1,7 +1,13 @@
-//! GUI（egui + wgpu，feature `gui`）：三栏界面 + 「凭据」配置页。
-//!
-//! 绘制逻辑在 `ui`，窗口生命周期在这里。数据与文件 IO 复用
-//! `jita-core::config`（与守护进程同一份代码）。
+//! GUI（iced 0.14，feature `gui`）：节点 + 可选窗口。
+//! 设计见 `docs/13-frontend.md`；数据与文件 IO 复用 `jita-core`。
 
 pub mod app;
-pub mod ui;
+pub mod node;
+pub mod state;
+pub mod theme;
+pub mod view;
+
+/// 打开原生窗口。`open_settings` 供桌面验收脚本直接打开凭据页。
+pub fn run(open_settings: bool) -> iced::Result {
+    app::run(open_settings)
+}

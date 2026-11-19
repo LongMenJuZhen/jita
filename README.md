@@ -88,7 +88,7 @@ cargo test --workspace               # 全量测试
 | `crates/core` | 框架核心：会话日志、恢复、复制、容器、环境、凭据、浏览器状态、外部副作用闸门、配置读写（不依赖 goose） |
 | `crates/svc-session` | agent 会话服务（goose 的 GDK：agent 循环、模型客户端） |
 | `crates/svc-local-models` | 端侧模型服务（内容寻址仓库、显存调度、iroh 推理转发） |
-| `crates/jita` | 唯一的用户二进制：节点 + 可选 GUI（feature `gui`）；`link`（客户端控制面）、`node`（本机节点 / daemon）、`dev`（验收子命令） |
+| `crates/jita` | 唯一的用户二进制：节点 + 可选 GUI（iced 0.14，feature `gui`）；`link`（客户端控制面）、`node`（本机节点 / daemon）、`dev`（验收子命令） |
 | `crates/worker` | Cloudflare Workers + Durable Objects（多机形态的 coordinator） |
 
 ## 许可证

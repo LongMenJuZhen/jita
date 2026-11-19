@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 default = ["gui", "local-models"]
-gui = ["dep:eframe", "dep:egui"]
+gui = ["dep:iced"]
 # 端侧模型服务（MVP 后统一模型服务的基础；--no-default-features 可裁掉）
 local-models = ["dep:jita-local-models"]
 
@@ -29,8 +29,7 @@ clap = { version = "4", features = ["derive"] }
 tokio = { workspace = true }
 # link：与另一台机器上的客户端 / driver 的 iroh 直连
 iroh = { workspace = true }
-egui = { version = "0.37.0", optional = true }
-eframe = { version = "0.37.0", optional = true }
+iced = { workspace = true, optional = true }
 
 [dev-dependencies]
 jita-protocol = { workspace = true }

@@ -37,7 +37,7 @@ fn main() -> Result<()> {
 fn run_gui(cli: Cli) -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        jita::gui::app::run(cli.smoke_frames.unwrap_or(0), cli.open_settings)
+        jita::gui::run(cli.open_settings)
             .map_err(|e| anyhow::anyhow!("窗口运行失败: {e}"))
     }
     #[cfg(not(feature = "gui"))]

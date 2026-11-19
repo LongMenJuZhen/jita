@@ -32,6 +32,32 @@ pub fn scan_sessions(dir: &Path) -> Result<Vec<SessionSummary>> {
             epoch: rp.epoch,
         });
     }
+    // 新建会话还没跑出日志时，UI 会落一个 `<session>.workspace` 种子文件。
+    // 它也是磁盘上的真相：作为空会话出现在列表里，而不是界面内存状态。
+    let with_log: std::collections::BTreeSet<String> = out
+        .iter()
+        .map(|s| s.session_id.clone())
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("workspace") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if with_log.contains(id) {
+                continue;
+            }
+            out.push(SessionSummary {
+                session_id: id.to_owned(),
+                last_seq: 0,
+                driver: None,
+                epoch: 0,
+            });
+        }
+    }
     // 稳定顺序：按会话名排序，方便 status 输出与测试断言
     out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     Ok(out)

@@ -1,101 +1,63 @@
-//! 原生窗口入口（eframe + wgpu，docs/05 / 09）。
-//!
-//! `jita` 无参数且带 `gui` feature 时进入这里。三栏布局复用 `ui::render`，
-//! 与无窗口布局 pass 用的是同一套代码。
-//!
-//! 点击产生的 `ClientCommand` 由 `link` 的 ClientNode 经 iroh 直连发给
-//! driver / 热备，这里先收集到本地 pending 队列。
-//!
-//! `smoke_frames > 0` 时渲染这么多帧后自动关窗，用于无人工干预的窗口验收。
+//! iced 0.14 程序组装：`State` / `Message` / `update` / `view` + 订阅。
 
-use eframe::egui;
-use jita_core::config::SettingsState;
+use iced::{Font, Size, Subscription, window};
+use std::time::Duration;
 
-use crate::gui::ui::{AppState, ReplicaStatus, render};
-use crate::link::ClientCommand;
+use crate::gui::state::{Message, State, update};
+use crate::gui::theme;
+use crate::gui::view::view;
 
-struct JitaApp {
-    state: AppState,
-    pending: Vec<ClientCommand>,
-    smoke_frames: usize,
-    frames: usize,
-}
-
-impl JitaApp {
-    fn new(smoke_frames: usize, open_settings: bool) -> Self {
-        // 会话列表 / driver / epoch 来自本机节点（文档 11 阶段 4）：
-        // 扫描本机会话目录；单机模式下 driver 就是本机节点。
-        let dir = crate::node::default_sessions_dir();
-        let sessions = crate::node::scan::scan_sessions(&dir).unwrap_or_default();
-        let epoch = sessions.first().map(|s| s.epoch).unwrap_or(0);
-        let state = AppState {
-            pool_name: "jita".into(),
-            selected: None,
-            driver: Some(crate::node::LOCAL_NODE.into()),
-            epoch,
-            replica: ReplicaStatus::None,
-            sessions,
-            needs_you: Vec::new(),
-            notifications: Vec::new(),
-            // 从本机 provider.toml 载入「凭据」配置页
-            settings: SettingsState::load_default(),
-            settings_open: open_settings,
-            timeline: Vec::new(),
-        };
-        Self {
-            state,
-            pending: Vec::new(),
-            smoke_frames,
-            frames: 0,
-        }
-    }
-}
-
-impl eframe::App for JitaApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.frames == 0 {
-            eprintln!("jita: first frame on native viewport");
-            if self.state.settings_open {
-                eprintln!("jita: settings page open");
+pub fn run(open_settings: bool) -> iced::Result {
+    let mut app = iced::application(
+        move || {
+            let mut state = State::new();
+            if open_settings {
+                state.overlay = crate::gui::state::Overlay::Settings;
             }
-        }
-        // 同一套三栏布局，原生窗口与无窗口验收共用；render 收 &mut AppState
-        self.pending.extend(render(ui, &mut self.state));
-        // 指令待由 ClientNode 经 iroh 发出；窗口退出前保留去重所需的 requestId
-        if !self.pending.is_empty() {
-            egui::Window::new("待发送指令")
-                .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0])
-                .show(ui.ctx(), |ui| {
-                    ui.label(format!("{} 条指令待经 iroh 发送", self.pending.len()));
-                    for c in &self.pending {
-                        ui.monospace(&c.request_id);
-                    }
-                });
-        }
-        self.frames += 1;
-        if self.smoke_frames > 0 && self.frames >= self.smoke_frames {
-            // 真实 viewport 尺寸 > 0 才说明窗口确实被创建并渲染了
-            let size = ui.ctx().viewport_rect().size();
-            eprintln!("smoke ok: rendered {} frames viewport={}x{}", self.frames, size.x, size.y);
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if self.smoke_frames > 0 {
-            // egui 默认按需重绘；验收要连续帧，主动请求下一帧
-            ui.ctx().request_repaint();
-        }
+            state
+        },
+        update,
+        view,
+    )
+    .title("Jita")
+    .theme(app_theme)
+    .window(window::Settings {
+        size: Size::new(1280.0, 800.0),
+        min_size: Some(Size::new(1100.0, 700.0)),
+        ..Default::default()
+    })
+    .subscription(app_subscription);
+
+    // 显式加载 CJK 字体：避免中文变方块。运行时经 fontconfig 找系统字体文件，
+    // 不把 16MB 字体嵌进二进制。
+    if let Some(bytes) = cjk_font() {
+        app = app.font(bytes).default_font(Font::with_name("Noto Sans CJK SC"));
+    } else {
+        app = app.default_font(Font::with_name("Noto Sans CJK SC"));
     }
+    app.run()
 }
 
-/// 打开原生窗口。`smoke_frames` / `open_settings` 供验收测试驱动。
-pub fn run(smoke_frames: usize, open_settings: bool) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([1100.0, 700.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Jita",
-        options,
-        Box::new(move |_cc| Ok(Box::new(JitaApp::new(smoke_frames, open_settings)))),
-    )
+fn cjk_font() -> Option<&'static [u8]> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", "Noto Sans CJK SC"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8(out.stdout).ok()?;
+    let bytes = std::fs::read(path.trim()).ok()?;
+    Some(Box::leak(bytes.into_boxed_slice()))
+}
+
+fn app_theme(_state: &State) -> iced::Theme {
+    theme::theme()
+}
+
+fn app_subscription(_state: &State) -> Subscription<Message> {
+    Subscription::batch([
+        iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick),
+        iced::event::listen().map(Message::Event),
+    ])
 }

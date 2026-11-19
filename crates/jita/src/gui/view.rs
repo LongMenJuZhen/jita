@@ -1,0 +1,553 @@
+//! 视图：状态带 / 会话轨道 / 时间线 / 细节抽屉 / composer / 浮层。
+//! 组件样式只从 `theme` 取值。
+
+use iced::widget::{
+    button, checkbox, column, container, row, scrollable, stack, text, text_input, Space,
+};
+use iced::{Alignment, Element, Length};
+
+use crate::gui::node::TimelineRow;
+use crate::gui::state::{Message, Overlay, State};
+use crate::gui::theme::{self, c, fs, sp, *};
+
+pub fn view(state: &State) -> Element<'_, Message> {
+    let base = column![
+        status_band(state),
+        row![rail(state), main_area(state), drawer(state)]
+            .height(Length::Fill)
+            .spacing(0),
+        composer(state),
+    ]
+    .spacing(0)
+    .into();
+
+    match state.overlay {
+        Overlay::None => base,
+        Overlay::NewSession => {
+            let card = new_session_card(state);
+            overlay(base, card)
+        }
+        Overlay::Settings => {
+            let card = settings_card(state);
+            overlay(base, card)
+        }
+    }
+}
+
+fn overlay<'a>(base: Element<'a, Message>, card: Element<'a, Message>) -> Element<'a, Message> {
+    let scrim = container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center(Length::Fill)
+        .style(scrim_style);
+    stack![base, iced::widget::mouse_area(scrim).on_press(Message::CloseOverlay)].into()
+}
+
+fn scrim_style(_theme: &iced::Theme) -> container::Style {
+    theme::scrim()
+}
+
+fn status_band(state: &State) -> Element<'_, Message> {
+    let dot = text("●").size(fs::SMALL).color(if state.running() {
+        c::OK
+    } else {
+        c::TEXT_3
+    });
+    let label = text(format!(
+        "本机 · epoch {} · 单机{}",
+        state.selected_epoch(),
+        if state.running() { " · 运行中" } else { "" }
+    ))
+    .size(fs::SMALL)
+    .color(c::TEXT_2);
+
+    let mut band_row = row![dot, label].spacing(sp::S2).align_y(Alignment::Center);
+    band_row = band_row.push(Space::new().width(Length::Fill));
+    band_row = band_row.push(
+        text(if state.configured() {
+            format!("模型已配置 · {}", state.config_source)
+        } else {
+            "未配置模型 · 脚本模式".into()
+        })
+        .size(fs::META)
+        .color(c::TEXT_3),
+    );
+    band_row = band_row.push(
+        button(text("去配置").size(fs::META))
+            .on_press(Message::OpenSettings)
+            .style(ghost_button)
+            .padding([sp::S1, sp::S2]),
+    );
+    band_row = band_row.push(
+        button(text("凭据 ⌘⇧K").size(fs::META))
+            .on_press(Message::OpenSettings)
+            .style(outline_button)
+            .padding([sp::S1, sp::S3]),
+    );
+    band_row = band_row.push(
+        button(text("＋ 新会话 ⌘N").size(fs::SMALL))
+            .on_press(Message::OpenNewSession)
+            .style(primary_button)
+            .padding([sp::S1, sp::S3]),
+    );
+
+    container(band_row.spacing(sp::S2).align_y(Alignment::Center))
+        .width(Length::Fill)
+        .padding([sp::S2, sp::S4])
+        .style(band_style)
+        .into()
+}
+
+fn band_style(_theme: &iced::Theme) -> container::Style {
+    theme::band()
+}
+
+fn rail(state: &State) -> Element<'_, Message> {
+    let mut col = column![
+        text("会话").size(fs::META).color(c::TEXT_3),
+        Space::new().height(sp::S2),
+    ]
+    .spacing(sp::S1)
+    .align_x(Alignment::Center);
+
+    if state.sessions.is_empty() {
+        col = col.push(text("·").size(fs::SMALL).color(c::TEXT_3));
+    }
+    for (i, s) in state.sessions.iter().enumerate() {
+        let selected = Some(&s.session_id) == state.selected.as_ref();
+        let dot = text(if selected { "●" } else { "○" })
+            .size(fs::TITLE)
+            .color(if selected { c::ACCENT } else { c::TEXT_3 });
+        col = col.push(
+            button(
+                row![dot, text(format!("{}", i + 1)).size(fs::META).color(c::TEXT_2)]
+                    .spacing(sp::S1)
+                    .align_y(Alignment::Center),
+            )
+            .on_press(Message::SelectSession(s.session_id.clone()))
+            .style(if selected { outline_button } else { ghost_button })
+            .padding([sp::S1, sp::S2])
+            .width(Length::Fill),
+        );
+    }
+    container(col)
+        .width(72)
+        .height(Length::Fill)
+        .padding([sp::S3, sp::S1])
+        .style(rail_style)
+        .into()
+}
+
+fn rail_style(_theme: &iced::Theme) -> container::Style {
+    theme::rail()
+}
+
+fn main_area(state: &State) -> Element<'_, Message> {
+    let mut col = column![]
+        .spacing(sp::S3)
+        .padding([sp::S5, sp::S6])
+        .max_width(760.0);
+    if state.selected.is_none() {
+        col = col.push(empty_state(state));
+    } else {
+        for row in &state.timeline {
+            col = col.push(timeline_row(row));
+        }
+    }
+    if let Some(notice) = &state.notice {
+        col = col.push(
+            container(text(notice).size(fs::META).color(c::TEXT_2))
+                .padding([sp::S1, sp::S2])
+                .style(card_style),
+        );
+    }
+    container(
+        container(scrollable(col).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(window_style)
+    .into()
+}
+
+fn window_style(_theme: &iced::Theme) -> container::Style {
+    theme::window()
+}
+fn card_style(_theme: &iced::Theme) -> container::Style {
+    theme::card()
+}
+
+fn empty_state(state: &State) -> Element<'_, Message> {
+    let hint = if state.sessions.is_empty() {
+        "还没有会话。让 agent 做点什么，或者先把模型配上。"
+    } else {
+        "选一个会话，或在下方直接下指令。"
+    };
+    column![
+        text("让 agent 做点什么").size(fs::DISPLAY).color(c::TEXT_1),
+        text(hint).size(fs::BODY).color(c::TEXT_2),
+        Space::new().height(sp::S3),
+        row![
+            button(text("新建会话 ⌘N").size(fs::SMALL))
+                .on_press(Message::OpenNewSession)
+                .style(primary_button)
+                .padding([sp::S2, sp::S4]),
+            button(text("配置模型 ⌘⇧K").size(fs::SMALL))
+                .on_press(Message::OpenSettings)
+                .style(outline_button)
+                .padding([sp::S2, sp::S4]),
+            button(text("本机状态").size(fs::SMALL))
+                .on_press(Message::Noop)
+                .style(ghost_button)
+                .padding([sp::S2, sp::S4]),
+        ]
+        .spacing(sp::S2),
+        Space::new().height(sp::S5),
+        text("单机 · 断网也能用 · 会话内容只在本机")
+            .size(fs::META)
+            .color(c::TEXT_3),
+    ]
+    .spacing(sp::S2)
+    .max_width(560.0)
+    .into()
+}
+
+fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
+    match item {
+        TimelineRow::User(t) => row![
+            Space::new().width(Length::Fill),
+            container(text(t).size(fs::BODY).color(c::TEXT_1))
+                .padding([sp::S2, sp::S3])
+                .style(bubble_style)
+        ]
+        .width(Length::Fill)
+        .into(),
+        TimelineRow::Agent(t) => text(t).size(fs::BODY).color(c::TEXT_1).into(),
+        TimelineRow::Tool {
+            name,
+            args,
+            result,
+            external,
+            ..
+        } => {
+            let line = text(format!("· {} {} → {}", name, args, result))
+                .size(fs::SMALL)
+                .font(iced::Font::MONOSPACE)
+                .color(if *external { c::WARN } else { c::TEXT_2 });
+            if *external {
+                container(
+                    row![
+                        text("外部").size(fs::META).color(c::WARN),
+                        line,
+                        Space::new().width(Length::Fill),
+                        button(text("A 批准").size(fs::META))
+                            .on_press(Message::Approve)
+                            .style(outline_button),
+                        button(text("R 拒绝").size(fs::META))
+                            .on_press(Message::Reject)
+                            .style(danger_button),
+                    ]
+                    .spacing(sp::S2)
+                    .align_y(Alignment::Center),
+                )
+                .padding([sp::S2, sp::S3])
+                .style(approval_style)
+                .into()
+            } else {
+                line.into()
+            }
+        }
+        TimelineRow::Checkpoint { seq, workspace } => {
+            separator(format!("检查点 seq {seq} · 工作区 {}", short_hash(workspace)))
+        }
+        TimelineRow::Epoch { seq, epoch } => {
+            separator(format!("epoch → {epoch} · 从 seq {seq} 继续"))
+        }
+        TimelineRow::Instruction(t) | TimelineRow::Notice(t) => {
+            text(t).size(fs::META).color(c::TEXT_3).into()
+        }
+    }
+}
+
+fn bubble_style(_theme: &iced::Theme) -> container::Style {
+    theme::bubble()
+}
+fn approval_style(_theme: &iced::Theme) -> container::Style {
+    theme::approval_card()
+}
+
+fn separator(label: String) -> Element<'static, Message> {
+    row![
+        Space::new().width(Length::Fill),
+        text("──").size(fs::META).color(c::TEXT_3),
+        container(text(label).size(fs::META).color(c::TEXT_2))
+            .padding([sp::S1, sp::S3])
+            .style(card_style),
+        text("──").size(fs::META).color(c::TEXT_3),
+        Space::new().width(Length::Fill),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn short_hash(s: &str) -> String {
+    s.chars().take(10).collect()
+}
+
+fn drawer(state: &State) -> Element<'_, Message> {
+    if !state.inspector_open {
+        return Space::new().width(0).into();
+    }
+    let checkpoints = state
+        .timeline
+        .iter()
+        .filter(|r| matches!(r, TimelineRow::Checkpoint { .. }))
+        .count();
+    container(
+        column![
+            text("细节").size(fs::TITLE).color(c::TEXT_1),
+            text("节点").size(fs::META).color(c::TEXT_3),
+            text("本机 · 单机").size(fs::SMALL).color(c::TEXT_2),
+            text(format!("检查点 {}", checkpoints))
+                .size(fs::SMALL)
+                .color(c::TEXT_2),
+            text(format!("记录 {} 行", state.timeline.len()))
+                .size(fs::SMALL)
+                .color(c::TEXT_2),
+            Space::new().height(sp::S3),
+            text("⌘\\ 收起").size(fs::META).color(c::TEXT_3),
+        ]
+        .spacing(sp::S2),
+    )
+    .width(280)
+    .height(Length::Fill)
+    .padding(sp::S4)
+    .style(card_style)
+    .into()
+}
+
+fn composer(state: &State) -> Element<'_, Message> {
+    let placeholder = if state.slash_hint {
+        "/new · /stop · /settings"
+    } else {
+        "给 agent 下一条指令…（⏎ 发送，⌘. 停止，⌘N 新会话）"
+    };
+    container(
+        row![
+            text_input(placeholder, &state.draft)
+                .id("composer")
+                .on_input(Message::Draft)
+                .on_submit(Message::Submit)
+                .size(fs::BODY)
+                .padding([sp::S2, sp::S3])
+                .style(composer_input),
+            button(text("发送 ⏎").size(fs::SMALL))
+                .on_press(Message::Submit)
+                .style(primary_button)
+                .padding([sp::S2, sp::S4]),
+            button(text("停止").size(fs::SMALL))
+                .on_press(Message::StopTurn)
+                .style(outline_button)
+                .padding([sp::S2, sp::S3]),
+        ]
+        .spacing(sp::S2)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([sp::S3, sp::S4])
+    .style(band_style)
+    .into()
+}
+
+fn field<'a>(
+    label: &'a str,
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    secret: bool,
+    submit: Option<Message>,
+) -> Element<'a, Message> {
+    let mut input = text_input(placeholder, value)
+        .on_input(on_input)
+        .on_submit_maybe(submit)
+        .size(fs::SMALL)
+        .padding([sp::S2, sp::S3])
+        .style(field_input);
+    if secret {
+        input = input.secure(true);
+    }
+    column![
+        text(label).size(fs::META).color(c::TEXT_2),
+        Space::new().height(sp::S1),
+        input,
+    ]
+    .spacing(0)
+    .into()
+}
+
+fn overlay_card<'a>(title: &'a str, content: Element<'a, Message>) -> Element<'a, Message> {
+    container(
+        column![
+            row![
+                text(title).size(fs::TITLE).color(c::TEXT_1),
+                Space::new().width(Length::Fill),
+                button(text("Esc 关闭").size(fs::META))
+                    .on_press(Message::CloseOverlay)
+                    .style(ghost_button),
+            ]
+            .align_y(Alignment::Center),
+            Space::new().height(sp::S4),
+            content,
+        ]
+        .spacing(sp::S2),
+    )
+    .width(560)
+    .padding(sp::S5)
+    .style(card_style)
+    .into()
+}
+
+fn new_session_card(state: &State) -> Element<'_, Message> {
+    let content = column![
+        field(
+            "会话标题",
+            &state.new_title,
+            "例如：整理周报",
+            Message::NewTitle,
+            false,
+            Some(Message::CreateSession),
+        ),
+        Space::new().height(sp::S3),
+        field(
+            "工作目录",
+            &state.new_workspace,
+            "默认 ~/jita/ws/<标题>",
+            Message::NewWorkspace,
+            false,
+            Some(Message::CreateSession),
+        ),
+        Space::new().height(sp::S4),
+        row![
+            button(text("取消").size(fs::SMALL))
+                .on_press(Message::CloseOverlay)
+                .style(ghost_button)
+                .padding([sp::S2, sp::S4]),
+            Space::new().width(Length::Fill),
+            button(text("创建并选中 ⏎").size(fs::SMALL))
+                .on_press(Message::CreateSession)
+                .style(primary_button)
+                .padding([sp::S2, sp::S4]),
+        ]
+        .align_y(Alignment::Center),
+        text("创建后直接在下方输入任务并回车；脚本模式不需要模型")
+            .size(fs::META)
+            .color(c::TEXT_3),
+    ]
+    .spacing(sp::S2);
+    overlay_card("新会话", content.into())
+}
+
+fn settings_card(state: &State) -> Element<'_, Message> {
+    let s = &state.settings;
+    let content = column![
+        row![
+            checkbox(s.settings.enabled).on_toggle(Message::SettingsEnabled),
+            text("启用自定义端点").size(fs::SMALL).color(c::TEXT_1),
+            Space::new().width(Length::Fill),
+            text(format!("生效来源：{}", state.config_source))
+                .size(fs::META)
+                .color(c::TEXT_2),
+        ]
+        .align_y(Alignment::Center),
+        Space::new().height(sp::S3),
+        field(
+            "Base URL",
+            &s.settings.base_url,
+            "https://api.openai.com",
+            Message::SettingsBaseUrl,
+            false,
+            None,
+        ),
+        Space::new().height(sp::S3),
+        field(
+            "API Key",
+            &s.settings.api_key,
+            "留空表示不需要",
+            Message::SettingsApiKey,
+            !s.show_api_key,
+            None,
+        ),
+        Space::new().height(sp::S3),
+        field(
+            "模型",
+            &s.settings.model,
+            "qwen3.5:0.8b",
+            Message::SettingsModel,
+            false,
+            None,
+        ),
+        Space::new().height(sp::S3),
+        field(
+            "System Prompt",
+            &s.settings.system_prompt,
+            "可选",
+            Message::SettingsSystem,
+            false,
+            None,
+        ),
+        Space::new().height(sp::S3),
+        field(
+            "回合起点",
+            &s.settings.kickoff_prompt,
+            "可选",
+            Message::SettingsKickoff,
+            false,
+            None,
+        ),
+        Space::new().height(sp::S4),
+        row![
+            button(text("本地 Ollama · qwen3.5").size(fs::META))
+                .on_press(Message::SettingsPreset)
+                .style(outline_button)
+                .padding([sp::S1, sp::S2]),
+            button(text("从环境变量填充").size(fs::META))
+                .on_press(Message::SettingsFromEnv)
+                .style(outline_button)
+                .padding([sp::S1, sp::S2]),
+            button(text(if s.show_api_key { "隐藏" } else { "显示" }).size(fs::META))
+                .on_press(Message::SettingsToggleKey)
+                .style(outline_button)
+                .padding([sp::S1, sp::S2]),
+        ]
+        .spacing(sp::S2),
+        Space::new().height(sp::S3),
+        row![
+            button(text("保存").size(fs::SMALL))
+                .on_press(Message::SettingsSave)
+                .style(primary_button)
+                .padding([sp::S2, sp::S4]),
+            button(text("重新载入").size(fs::SMALL))
+                .on_press(Message::SettingsReload)
+                .style(outline_button)
+                .padding([sp::S2, sp::S3]),
+            button(text("测试连接").size(fs::SMALL))
+                .on_press(Message::SettingsTest)
+                .style(outline_button)
+                .padding([sp::S2, sp::S3]),
+        ]
+        .spacing(sp::S2),
+        text(if s.status.is_empty() {
+            "保存在本机 provider.toml（0600），不经 Cloudflare；环境变量优先"
+                .to_owned()
+        } else {
+            s.status.clone()
+        })
+        .size(fs::META)
+        .color(if s.status_ok { c::OK } else { c::DANGER }),
+    ]
+    .spacing(sp::S1);
+    overlay_card("凭据 · 模型提供方", content.into())
+}

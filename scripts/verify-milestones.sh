@@ -28,7 +28,7 @@ declare -A DESC=(
   [M2]="热备在每个 seq 上与 driver 逐字节一致、断线重连追平、iroh QUIC 传输；端侧模型回归测试（MVP 后能力）"
   [M3]="断网 30 秒内 pc 接管、epoch+1、最多重做一次、旧 epoch 批次拒收、外部副作用不重复"
   [M4]="未批准节点拿不到密钥、吊销后旧 DEK 失效、env.toml/digest/只读根/真实包安装"
-  [M5]="原生 eframe/wgpu 窗口渲染（含「凭据」配置页）、客户端 iroh 直连指令去重、jita daemon 直连验收"
+  [M5]="原生 iced 窗口渲染（含「凭据」配置页）、客户端 iroh 直连指令去重、jita daemon 直连验收"
 )
 
 ORDER=(M0 M1 M2 M3 M4 M5)
