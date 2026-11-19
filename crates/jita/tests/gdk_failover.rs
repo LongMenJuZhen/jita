@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn delay_ms(i: u64) -> u64 {
@@ -25,7 +25,7 @@ fn delay_ms(i: u64) -> u64 {
 
 fn replay(dir: &str, session: &str) -> Result<Value> {
     let out = Command::new(bin())
-        .args(["replay", "--session", session, "--dir", dir])
+        .args(["dev", "replay", "--session", session, "--dir", dir])
         .output()?;
     anyhow::ensure!(
         out.status.success(),
@@ -61,7 +61,7 @@ fn gdk_state_machine_survives_100_kills() -> Result<()> {
     for i in 0..100u64 {
         let mut child = Command::new(bin())
             .args([
-                "gdk-run",
+                "dev", "agent-run",
                 "--session",
                 session,
                 "--dir",
@@ -98,7 +98,7 @@ fn gdk_state_machine_survives_100_kills() -> Result<()> {
     // 最后一次不打断，让状态机跑完
     let out = Command::new(bin())
         .args([
-            "gdk-run",
+            "dev", "agent-run",
             "--session",
             session,
             "--dir",

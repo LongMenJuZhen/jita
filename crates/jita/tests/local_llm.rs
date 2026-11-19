@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn tmp() -> PathBuf {
@@ -84,7 +84,7 @@ fn local_small_model_drives_a_real_tool_call() -> Result<()> {
 
     let out = Command::new(bin())
         .args([
-            "gdk-run",
+            "dev", "agent-run",
             "--session",
             "p1",
             "--dir",
@@ -120,7 +120,7 @@ fn local_small_model_drives_a_real_tool_call() -> Result<()> {
 
     // 会话日志：1 条意图 + 1 条完成记录，且 epoch 来自单机本地仲裁
     let replay = Command::new(bin())
-        .args(["replay", "--session", "p1", "--dir", &dir_s])
+        .args(["dev", "replay", "--session", "p1", "--dir", &dir_s])
         .output()?;
     let v: Value = serde_json::from_slice(&replay.stdout)?;
     assert_eq!(v["chain_valid"], true);
@@ -134,7 +134,7 @@ fn local_small_model_drives_a_real_tool_call() -> Result<()> {
 
     // 时间线保留模型返回的原始 toolRequest
     let tui = Command::new(bin())
-        .args(["tui", "--session", "p1", "--dir", &dir_s])
+        .args(["dev", "tui", "--session", "p1", "--dir", &dir_s])
         .output()?;
     assert!(String::from_utf8_lossy(&tui.stdout).contains("toolRequest"));
 

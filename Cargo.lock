@@ -2711,21 +2711,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "egui",
- "harness-core",
- "harness-protocol",
- "iroh",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "harness-coordinator-worker"
 version = "0.1.0"
 dependencies = [
@@ -2786,21 +2771,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "harnessd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "harness-arbiter",
- "harness-core",
- "harness-protocol",
- "harness-session",
- "iroh",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -3606,6 +3576,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
 dependencies = [
  "jiff-tzdb",
+]
+
+[[package]]
+name = "jita"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "eframe",
+ "egui",
+ "harness-arbiter",
+ "harness-core",
+ "harness-protocol",
+ "harness-session",
+ "iroh",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

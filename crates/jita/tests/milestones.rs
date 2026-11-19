@@ -28,15 +28,15 @@ fn docs07_milestone_gates_are_all_automatable() -> Result<()> {
 
     // 每个里程碑：脚本里有命令 + 验收测试文件真实存在
     let gates = [
-        ("M0", "crates/harnessd/tests/failover.rs"),
-        ("M0", "crates/harnessd/tests/local_llm.rs"),
-        ("M0", "crates/harnessd/tests/provider_config.rs"),
-        ("M1", "crates/harnessd/tests/checkpoint.rs"),
-        ("M1", "crates/harnessd/tests/single_device.rs"),
-        ("M2", "crates/harnessd/tests/local_models.rs"),
-        ("M3", "crates/harnessd/tests/netns_failover.rs"),
-        ("M4", "crates/harnessd/tests/m4_credentials.rs"),
-        ("M5", "crates/client/tests/window.rs"),
+        ("M0", "crates/jita/tests/failover.rs"),
+        ("M0", "crates/jita/tests/local_llm.rs"),
+        ("M0", "crates/jita/tests/provider_config.rs"),
+        ("M1", "crates/jita/tests/checkpoint.rs"),
+        ("M1", "crates/jita/tests/single_device.rs"),
+        ("M2", "crates/jita/tests/local_models.rs"),
+        ("M3", "crates/jita/tests/netns_failover.rs"),
+        ("M4", "crates/jita/tests/m4_credentials.rs"),
+        ("M5", "crates/jita/tests/window.rs"),
     ];
     for (gate, test_file) in gates {
         assert!(doc.contains(gate), "docs/07 缺少里程碑 {gate}");

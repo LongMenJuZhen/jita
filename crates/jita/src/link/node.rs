@@ -14,7 +14,7 @@ use std::sync::Arc;
 // iroh 的 QUIC 流自带 read_to_end / write_all / finish，无需 tokio IO trait。
 use tokio::sync::Mutex;
 
-use crate::{ClientCommand, CommandInbox, SessionSummary};
+use super::{ClientCommand, CommandInbox, SessionSummary};
 
 pub const CLIENT_ALPN: &[u8] = b"jita/client/1";
 const MAX_MESSAGE: usize = 1024 * 1024;
@@ -125,7 +125,7 @@ pub async fn serve_client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CommandKind, Notification, NotificationKind};
+    use crate::link::{CommandKind, Notification, NotificationKind};
 
     fn command(id: &str, text: &str) -> ClientCommand {
         ClientCommand {

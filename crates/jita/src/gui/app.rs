@@ -1,22 +1,22 @@
-//! M5 原生桌面窗口（eframe + wgpu，docs/05 / 09）。
+//! 原生窗口入口（eframe + wgpu，docs/05 / 09）。
 //!
-//! `cargo build -p harness-client --bin jita-client` 产出真正的原生窗口二进制；
-//! 运行需要 X11/Wayland 图形环境。UI 布局复用 `ui::render`（三栏 248/760/368），
+//! `jita` 无参数且带 `gui` feature 时进入这里。三栏布局复用 `ui::render`，
 //! 与无窗口布局 pass 用的是同一套代码。
 //!
-//! 点击产生的 `ClientCommand` 由 `ClientNode` 经 iroh 直连发给 driver/热备，
-//! 这里先收集到本地 pending 队列（窗口运行时再接异步节点连接）。
+//! 点击产生的 `ClientCommand` 由 `link` 的 ClientNode 经 iroh 直连发给
+//! driver / 热备，这里先收集到本地 pending 队列。
 //!
-//! `--open-settings` 打开「凭据」配置页（docs/09），用于无人工干预的窗口验收。
+//! `smoke_frames > 0` 时渲染这么多帧后自动关窗，用于无人工干预的窗口验收。
 
 use eframe::egui;
-use harness_client::{ClientCommand, SessionSummary, ui::{AppState, ReplicaStatus, render}};
 use harness_core::config::SettingsState;
+
+use crate::gui::ui::{AppState, ReplicaStatus, render};
+use crate::link::{ClientCommand, SessionSummary};
 
 struct JitaApp {
     state: AppState,
     pending: Vec<ClientCommand>,
-    /// >0 时渲染这么多帧后自动关窗，用于无人工干预的窗口验收
     smoke_frames: usize,
     frames: usize,
 }
@@ -60,9 +60,9 @@ impl JitaApp {
 impl eframe::App for JitaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.frames == 0 {
-            eprintln!("jita-client: first frame on native viewport");
+            eprintln!("jita: first frame on native viewport");
             if self.state.settings_open {
-                eprintln!("jita-client: settings page open");
+                eprintln!("jita: settings page open");
             }
         }
         // 同一套三栏布局，原生窗口与无窗口验收共用；render 收 &mut AppState
@@ -91,16 +91,8 @@ impl eframe::App for JitaApp {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    let smoke_frames = args
-        .iter()
-        .find_map(|a| {
-            a.strip_prefix("--smoke-frames=")
-                .and_then(|v| v.parse::<usize>().ok())
-        })
-        .unwrap_or(0);
-    let open_settings = args.iter().any(|a| a == "--open-settings");
+/// 打开原生窗口。`smoke_frames` / `open_settings` 供验收测试驱动。
+pub fn run(smoke_frames: usize, open_settings: bool) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])

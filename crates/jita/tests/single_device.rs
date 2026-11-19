@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn tmp() -> PathBuf {
@@ -69,7 +69,7 @@ fn single_device_works_without_cloudflare_or_network() -> Result<()> {
     );
 
     // ---- 证据 2：断网 + 无 Cloudflare 时，单机 agent 循环跑通 ----
-    let mut args: Vec<String> = vec![bin().to_owned(), "m0-run".into()];
+    let mut args: Vec<String> = vec![bin().to_owned(), "dev".into(), "script-run".into()];
     args.extend([
         "--session".into(), "s1".into(),
         "--dir".into(), dir_s.clone(),

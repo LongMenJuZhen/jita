@@ -15,7 +15,7 @@ use egui::{Color32, RichText, Ui};
 
 use harness_core::config::SettingsState;
 
-use crate::{ClientCommand, CommandKind, SessionSummary};
+use crate::link::{ClientCommand, CommandKind, SessionSummary};
 
 pub const SIDEBAR_WIDTH: f32 = 248.0;
 pub const INSPECTOR_WIDTH: f32 = 368.0;
@@ -477,7 +477,7 @@ fn render_timeline(ui: &mut Ui, state: &AppState, commands: &mut Vec<ClientComma
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CommandInbox, Notification, NotificationKind};
+    use crate::link::{CommandInbox, Notification, NotificationKind};
 
     fn sample_state() -> AppState {
         AppState {

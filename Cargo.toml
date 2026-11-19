@@ -5,10 +5,11 @@ members = [
     "crates/arbiter",
     "crates/core",
     "crates/svc-session",
-    "crates/harnessd",
+    "crates/jita",
     "crates/coordinator-worker",
-    "crates/client",
 ]
+# 裸 cargo run / cargo test 默认作用于用户二进制所在的包
+default-members = ["crates/jita"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,7 +21,6 @@ harness-protocol = { path = "crates/protocol" }
 harness-arbiter = { path = "crates/arbiter" }
 harness-core = { path = "crates/core" }
 harness-session = { path = "crates/svc-session" }
-harness-client = { path = "crates/client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

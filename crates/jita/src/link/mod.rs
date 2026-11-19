@@ -1,15 +1,9 @@
-//! 客户端骨架（M5）与控制面协议。
+//! 客户端与节点共用的控制面协议（文档 05）。
 //!
-//! 文档 05：原生 Rust 桌面程序（egui + wgpu），第一次启动时像节点一样配对拿到
-//! 自己的密钥，之后作为 iroh 节点直连 driver/热备，在本地解密。会话内容不上
-//! Cloudflare。egui 界面、通知与浏览器画面串流留到 M5 实现；这里先落地
-//! 「指令收件箱 + requestId 去重」这一正确性核心。
-//!
-//! 配置数据与文件 IO 在 `harness-core::config`（守护进程同一份代码），
-//! 本 crate 只保留 egui 绘制。
+//! `CommandInbox` / `ClientCommand` 是去重的正确性核心；iroh 直连在 `node`。
+//! 通知类型重导出自 `harness-protocol`。
 
 pub mod node;
-pub mod ui;
 
 use harness_protocol::Seq;
 use serde::{Deserialize, Serialize};

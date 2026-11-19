@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::process::Command;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Result<()> {
@@ -144,7 +144,7 @@ fn real_provider_http_calls_drive_the_agent_loop() -> Result<()> {
     // --provider：推理 step 换成 goose-providers 的真实 HTTP 调用
     let run = cli_json(
         &[
-            "gdk-run",
+            "dev", "agent-run",
             "--session",
             "p1",
             "--dir",
@@ -165,7 +165,7 @@ fn real_provider_http_calls_drive_the_agent_loop() -> Result<()> {
     );
 
     // 会话日志里每个调用 1 意图 + 1 完成，来自模型返回的 tool request id
-    let v = cli_json(&["replay", "--session", "p1", "--dir", &dir_s], &[])?;
+    let v = cli_json(&["dev", "replay", "--session", "p1", "--dir", &dir_s], &[])?;
     assert_eq!(v["chain_valid"], true);
     assert_eq!(v["results"].as_object().unwrap().len(), 3);
     for n in 0..3 {
@@ -182,7 +182,7 @@ fn real_provider_http_calls_drive_the_agent_loop() -> Result<()> {
 
     // 时间线里的 assistant 消息应带模型返回的 toolRequest
     let tui = Command::new(bin())
-        .args(["tui", "--session", "p1", "--dir", &dir_s])
+        .args(["dev", "tui", "--session", "p1", "--dir", &dir_s])
         .output()?;
     let timeline = String::from_utf8_lossy(&tui.stdout);
     assert!(

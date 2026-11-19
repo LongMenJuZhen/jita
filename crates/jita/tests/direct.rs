@@ -2,7 +2,7 @@
 //! 并能拉取会话列表（所有节点离线时只能看到最后上报的 seq）。
 
 use anyhow::Result;
-use harness_client::{
+use jita::link::{
     ClientCommand, CommandInbox, CommandKind, SessionSummary,
     node::{CLIENT_ALPN, ClientNode, serve_client},
 };

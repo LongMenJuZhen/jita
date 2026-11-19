@@ -1,0 +1,138 @@
+//! clap 命令定义（文档 11 第 2 节）：`--help` 只面向用户，
+//! 开发 / 验收夹具全部收进 `dev` 子命令。
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "jita", about = "Jita：设备 agent 环境池的本机节点与客户端")]
+pub struct Cli {
+    /// 渲染这么多帧后自动关窗（窗口验收测试用，不在 --help 显示）
+    #[arg(long, hide = true)]
+    pub smoke_frames: Option<usize>,
+    /// 启动时打开「凭据」配置页（窗口验收测试用，不在 --help 显示）
+    #[arg(long, hide = true)]
+    pub open_settings: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// 无头节点，前台运行（Ctrl-C 退出）
+    Daemon,
+    /// 打印本机节点与会话列表
+    Status,
+    /// 开发与验收子命令（不面向最终用户）
+    Dev {
+        #[command(subcommand)]
+        command: DevCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DevCommand {
+    /// 单机 agent：跑一段确定性脚本（不依赖模型 API，便于故障注入）
+    ScriptRun {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        steps: usize,
+        #[arg(long, default_value_t = 0)]
+        step_delay_ms: u64,
+    },
+    /// agent 会话：goose-agent 的 StateMachine 驱动同一套会话日志
+    AgentRun {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        steps: usize,
+        #[arg(long, default_value_t = 0)]
+        step_delay_ms: u64,
+        /// 每次工具调用后打 git tree 检查点并写入 workspace hash
+        #[arg(long, default_value_t = false)]
+        checkpoints: bool,
+        /// 工具经 podman exec 在容器里执行
+        #[arg(long, default_value_t = false)]
+        container: bool,
+        /// 经 CDP 导出浏览器登录状态（cookie/localStorage/标签页）
+        #[arg(long, default_value_t = false)]
+        browser: bool,
+        /// 首次运行导入的初始登录状态 JSON（验收用）
+        #[arg(long)]
+        browser_seed: Option<PathBuf>,
+        /// 用 goose-providers 真实调用模型（JITA_PROVIDER_* 或客户端「凭据」页）
+        #[arg(long, default_value_t = false)]
+        provider: bool,
+    },
+    /// 重放会话日志并输出 JSON 摘要（验收测试用）
+    Replay {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 校验工作区与最近检查点是否一致（M1 验收用）
+    Verify {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// 校验浏览器登录状态与会话日志里的 hash B 一致（M1 验收用）
+    BrowserVerify {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// 从加密状态文件把登录状态导入容器里的 Chromium（接管语义，M1 验收用）
+    BrowserRestore {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// 容器内 git/gh 薄包装的一次外部副作用（故障注入验收用真实子进程）
+    ExternalOp {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        remote: PathBuf,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        op: String,
+        /// verifiable | unverifiable
+        #[arg(long)]
+        class: String,
+        #[arg(long)]
+        command: String,
+        #[arg(long)]
+        lease_epoch: u64,
+        #[arg(long, default_value_t = 0)]
+        delay_ms: u64,
+    },
+    /// TUI 骨架：把会话时间线渲染成文本（M0 的终端视图，后续换成 ratatui）
+    Tui {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}

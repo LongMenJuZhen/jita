@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn tmp(name: &str) -> PathBuf {
@@ -187,7 +187,7 @@ fn failover_never_duplicates_push_or_message() -> Result<()> {
         };
         let mut child = Command::new(bin())
             .args([
-                "external-op",
+                "dev", "external-op",
                 "--socket",
                 socket.to_str().unwrap(),
                 "--remote",

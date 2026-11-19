@@ -1,0 +1,34 @@
+[package]
+name = "jita"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# 唯一的用户二进制：本机节点 + 可选 GUI（文档 11 重整方案）。
+# GUI 做成 feature：桌面默认 `cargo run` 打开窗口；服务器 / 容器
+# `cargo build -p jita --no-default-features` 即无头构建，不拉图形依赖。
+[[bin]]
+name = "jita"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:egui"]
+
+[dependencies]
+harness-protocol = { workspace = true }
+harness-core = { workspace = true }
+harness-session = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+tokio = { workspace = true }
+# link：与另一台机器上的客户端 / driver 的 iroh 直连
+iroh = { workspace = true }
+egui = { version = "0.37.0", optional = true }
+eframe = { version = "0.37.0", optional = true }
+
+[dev-dependencies]
+harness-protocol = { workspace = true }
+harness-arbiter = { workspace = true }

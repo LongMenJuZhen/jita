@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn tmp() -> PathBuf {
@@ -93,7 +93,7 @@ fn saved_ui_config_drives_real_provider_without_env_vars() -> Result<()> {
     // 关键：不设任何 JITA_PROVIDER_* 环境变量，只给 JITA_PROVIDER_CONFIG
     let mut cmd = Command::new(bin());
     cmd.args([
-        "gdk-run",
+        "dev", "agent-run",
         "--session",
         "p1",
         "--dir",

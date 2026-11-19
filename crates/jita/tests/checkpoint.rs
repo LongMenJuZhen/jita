@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 const CHROME: &str = "/app/node_modules/.cache/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell";
@@ -38,12 +38,12 @@ fn cli_json(args: &[&str]) -> Result<Value> {
 }
 
 fn replay(dir: &str, session: &str) -> Result<Value> {
-    cli_json(&["replay", "--session", session, "--dir", dir])
+    cli_json(&["dev", "replay", "--session", session, "--dir", dir])
 }
 
 fn workspace_verify(dir: &str, session: &str, ws: &str) -> Result<Value> {
     cli_json(&[
-        "verify",
+        "dev", "verify",
         "--session",
         session,
         "--dir",
@@ -55,7 +55,7 @@ fn workspace_verify(dir: &str, session: &str, ws: &str) -> Result<Value> {
 
 fn browser_verify(dir: &str, session: &str, ws: &str) -> Result<Value> {
     cli_json(&[
-        "browser-verify",
+        "dev", "browser-verify",
         "--session",
         session,
         "--dir",
@@ -67,7 +67,7 @@ fn browser_verify(dir: &str, session: &str, ws: &str) -> Result<Value> {
 
 fn browser_restore(dir: &str, session: &str, ws: &str) -> Result<Value> {
     cli_json(&[
-        "browser-restore",
+        "dev", "browser-restore",
         "--session",
         session,
         "--dir",
@@ -194,7 +194,7 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
     let steps_s = steps.to_string();
     let base = |delay: &str| {
         vec![
-            "gdk-run".to_owned(),
+            "dev".to_owned(), "agent-run".to_owned(),
             "--session".into(),
             session.clone(),
             "--dir".into(),
@@ -216,7 +216,7 @@ fn m1_workspace_and_browser_match_after_100_kills() -> Result<()> {
     // 预热：先完整启动一次（容器就绪、日志创建、初始登录状态导入），
     // 避免前几次 kill 落在 podman run / 进程 exec 阶段。
     let warm = [
-        "gdk-run",
+        "dev", "agent-run",
         "--session",
         &session,
         "--dir",

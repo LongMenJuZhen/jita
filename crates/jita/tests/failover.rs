@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_harnessd")
+    env!("CARGO_BIN_EXE_jita")
 }
 
 fn delay_ms(i: u64) -> u64 {
@@ -27,7 +27,7 @@ fn delay_ms(i: u64) -> u64 {
 
 fn replay(dir: &str, session: &str) -> Result<Value> {
     let out = Command::new(bin())
-        .args(["replay", "--session", session, "--dir", dir])
+        .args(["dev", "replay", "--session", session, "--dir", dir])
         .output()?;
     anyhow::ensure!(
         out.status.success(),
@@ -65,7 +65,7 @@ fn m0_kill_9_one_hundred_times() -> Result<()> {
     for i in 0..100u64 {
         let mut child = Command::new(bin())
             .args([
-                "m0-run",
+                "dev", "script-run",
                 "--session",
                 session,
                 "--dir",
@@ -104,7 +104,7 @@ fn m0_kill_9_one_hundred_times() -> Result<()> {
     // 最后一次不打断，让会话跑完
     let out = Command::new(bin())
         .args([
-            "m0-run",
+            "dev", "script-run",
             "--session",
             session,
             "--dir",

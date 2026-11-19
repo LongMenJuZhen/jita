@@ -30,7 +30,7 @@ fn native_egui_wgpu_window_renders_on_x11() -> Result<()> {
     let display = display();
     require_x11(&display)?;
 
-    let out = Command::new(env!("CARGO_BIN_EXE_jita-client"))
+    let out = Command::new(env!("CARGO_BIN_EXE_jita"))
         .args(["--smoke-frames=5"])
         .env("DISPLAY", &display)
         .output()?;
@@ -62,7 +62,7 @@ fn settings_page_renders_in_native_window() -> Result<()> {
         .join(format!("jita-window-settings-{}", std::process::id()))
         .join("provider.toml");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_jita-client"))
+    let out = Command::new(env!("CARGO_BIN_EXE_jita"))
         .args(["--open-settings", "--smoke-frames=5"])
         .env("DISPLAY", &display)
         .env("JITA_PROVIDER_CONFIG", &isolated_config)
@@ -73,7 +73,7 @@ fn settings_page_renders_in_native_window() -> Result<()> {
         "带配置页的原生窗口进程失败: {stderr}"
     );
     assert!(
-        stderr.contains("jita-client: settings page open"),
+        stderr.contains("jita: settings page open"),
         "配置页未在原生窗口打开: {stderr}"
     );
     assert!(

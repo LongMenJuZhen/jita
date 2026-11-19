@@ -13,12 +13,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 declare -A GATE=(
-  [M0]="cargo test -p harnessd --test failover -- --nocapture ; cargo test -p harnessd --test gdk_failover -- --nocapture ; cargo test -p harnessd --test local_llm -- --nocapture ; cargo test -p harnessd --test provider_config -- --nocapture"
-  [M1]="cargo test -p harnessd --test checkpoint -- --nocapture ; cargo test -p harnessd --test single_device -- --nocapture"
-  [M2]="cargo test -p harness-core --lib replication -- --nocapture ; cargo test -p harness-core --lib iroh_repl -- --nocapture ; cargo test -p harness-core --lib local_models -- --nocapture ; cargo test -p harnessd --test local_models -- --nocapture"
-  [M3]="cargo test -p harnessd --test handover -- --nocapture ; cargo test -p harnessd --test netns_failover -- --nocapture ; cargo test -p harnessd --test failover_drill -- --nocapture ; cargo test -p harnessd --test side_effect -- --nocapture"
-  [M4]="cargo test -p harnessd --test m4_credentials -- --nocapture ; cargo test -p harnessd --test env -- --nocapture"
-  [M5]="cargo test -p harness-client --test direct -- --nocapture ; cargo test -p harness-client --test window -- --nocapture ; cargo test -p harness-client --lib -- --nocapture"
+  [M0]="cargo test -p jita --test failover -- --nocapture ; cargo test -p jita --test gdk_failover -- --nocapture ; cargo test -p jita --test local_llm -- --nocapture ; cargo test -p jita --test provider_config -- --nocapture"
+  [M1]="cargo test -p jita --test checkpoint -- --nocapture ; cargo test -p jita --test single_device -- --nocapture"
+  [M2]="cargo test -p harness-core --lib replication -- --nocapture ; cargo test -p harness-core --lib iroh_repl -- --nocapture ; cargo test -p harness-core --lib local_models -- --nocapture ; cargo test -p jita --test local_models -- --nocapture"
+  [M3]="cargo test -p jita --test handover -- --nocapture ; cargo test -p jita --test netns_failover -- --nocapture ; cargo test -p jita --test failover_drill -- --nocapture ; cargo test -p jita --test side_effect -- --nocapture"
+  [M4]="cargo test -p jita --test m4_credentials -- --nocapture ; cargo test -p jita --test env -- --nocapture"
+  [M5]="cargo test -p jita --test direct -- --nocapture ; cargo test -p jita --test window -- --nocapture ; cargo test -p jita --lib -- --nocapture"
 )
 
 declare -A DESC=(
