@@ -36,7 +36,7 @@ fn replay(dir: &str, session: &str) -> Result<Value> {
 }
 
 #[test]
-fn gdk_state_machine_survives_100_kills() -> Result<()> {
+fn m0_gdk_state_machine_survives_100_kills() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
         "jita-gdk-{}-{}",
         std::process::id(),

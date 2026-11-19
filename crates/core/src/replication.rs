@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn replica_is_byte_identical_at_every_seq() {
+    fn m2_replica_is_byte_identical_at_every_seq() {
         let root = tmp("seq");
         let driver_dir = root.join("driver");
         let standby_dir = root.join("standby");
@@ -404,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn standby_rejects_stale_epoch_batches_after_handover() {
+    fn m2_standby_rejects_stale_epoch_batches_after_handover() {
         let root = tmp("epoch");
         let driver_dir = root.join("driver");
         let standby_dir = root.join("standby");

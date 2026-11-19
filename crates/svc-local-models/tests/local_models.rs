@@ -6,7 +6,7 @@
 //! - 推理请求经真实 iroh 转发到目标节点，输出写进工作区。
 
 use anyhow::Result;
-use jita::local_models::*;
+use jita_local_models::*;
 use iroh::{Endpoint, endpoint::presets};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,7 +47,7 @@ fn descriptor(id: &str, hash: &str, vram_mb: u64, kind: ModelKind) -> ModelDescr
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn content_addressed_model_sync_over_iroh() -> Result<()> {
+async fn m2_content_addressed_model_sync_over_iroh() -> Result<()> {
     let root = tmp("sync");
     let provider_dir = root.join("provider-models");
     let requester_dir = root.join("requester-models");
@@ -91,7 +91,7 @@ async fn content_addressed_model_sync_over_iroh() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn openai_style_endpoint_fails_over_to_another_node() -> Result<()> {
+async fn m2_openai_style_endpoint_fails_over_to_another_node() -> Result<()> {
     let root = tmp("endpoint");
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace)?;
@@ -165,7 +165,7 @@ async fn openai_style_endpoint_fails_over_to_another_node() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn vram_exhaustion_queues_requests() -> Result<()> {
+async fn m2_vram_exhaustion_queues_requests() -> Result<()> {
     let root = tmp("vram");
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace)?;
@@ -215,7 +215,7 @@ async fn vram_exhaustion_queues_requests() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn inference_request_is_forwarded_over_iroh() -> Result<()> {
+async fn m2_inference_request_is_forwarded_over_iroh() -> Result<()> {
     let root = tmp("infer");
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace)?;

@@ -19,7 +19,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 #[test]
-fn driver_failover_continues_session_with_new_epoch() -> Result<()> {
+fn m3_driver_failover_continues_session_with_new_epoch() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
         "jita-m3-{}-{}",
         std::process::id(),
@@ -130,7 +130,7 @@ fn driver_failover_continues_session_with_new_epoch() -> Result<()> {
 }
 
 #[test]
-fn coordinator_rejects_stale_driver_after_handover() -> Result<()> {
+fn m3_coordinator_rejects_stale_driver_after_handover() -> Result<()> {
     let mut arb = LeaseArbiter::new("s1", "mac-vm", 3, 0);
     arb.report_replica("mac-vm", 10);
     arb.report_replica("pc", 9);

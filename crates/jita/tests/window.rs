@@ -25,7 +25,7 @@ fn require_x11(display: &str) -> Result<()> {
 }
 
 #[test]
-fn native_egui_wgpu_window_renders_on_x11() -> Result<()> {
+fn m5_native_egui_wgpu_window_renders_on_x11() -> Result<()> {
     let _guard = WINDOW_LOCK.lock().unwrap();
     let display = display();
     require_x11(&display)?;
@@ -52,7 +52,7 @@ fn native_egui_wgpu_window_renders_on_x11() -> Result<()> {
 }
 
 #[test]
-fn settings_page_renders_in_native_window() -> Result<()> {
+fn m5_settings_page_renders_in_native_window() -> Result<()> {
     let _guard = WINDOW_LOCK.lock().unwrap();
     let display = display();
     require_x11(&display)?;

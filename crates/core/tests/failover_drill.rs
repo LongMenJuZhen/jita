@@ -30,7 +30,7 @@ fn now_ms() -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn driver_outage_is_taken_over_within_30_seconds() -> Result<()> {
+async fn m3_driver_outage_is_taken_over_within_30_seconds() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
         "jita-drill-{}-{}",
         std::process::id(),

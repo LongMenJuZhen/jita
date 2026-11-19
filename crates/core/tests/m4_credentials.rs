@@ -11,7 +11,7 @@ use jita_arbiter::PoolRegistry;
 use jita_core::crypto::{NodeIdentity, PoolKeyring};
 
 #[test]
-fn node_identity_signs_and_verifies_certificate() -> Result<()> {
+fn m4_node_identity_signs_and_verifies_certificate() -> Result<()> {
     let node = NodeIdentity::generate("pc");
     let message = b"certificate: pc, 90 days, secrets=[GITHUB_TOKEN]";
     let signature = node.sign(message);
@@ -28,7 +28,7 @@ fn node_identity_signs_and_verifies_certificate() -> Result<()> {
 }
 
 #[test]
-fn fingerprint_is_stable_per_key_and_differs_between_nodes() {
+fn m4_fingerprint_is_stable_per_key_and_differs_between_nodes() {
     let a = NodeIdentity::generate("pc");
     let b = NodeIdentity::generate("nas");
     assert_eq!(a.fingerprint().len(), 16);
@@ -36,7 +36,7 @@ fn fingerprint_is_stable_per_key_and_differs_between_nodes() {
 }
 
 #[test]
-fn unapproved_node_cannot_obtain_dek() -> Result<()> {
+fn m4_unapproved_node_cannot_obtain_dek() -> Result<()> {
     let pc = NodeIdentity::generate("pc");
     let stranger = NodeIdentity::generate("stranger");
     let mut keyring = PoolKeyring::new(&pc)?;
@@ -80,7 +80,7 @@ fn unapproved_node_cannot_obtain_dek() -> Result<()> {
 }
 
 #[test]
-fn credentials_are_age_encrypted_and_synced_peer_to_peer() -> Result<()> {
+fn m4_credentials_are_age_encrypted_and_synced_peer_to_peer() -> Result<()> {
     let pc = NodeIdentity::generate("pc");
     let nas = NodeIdentity::generate("nas");
     let mut keyring = PoolKeyring::new(&pc)?;
@@ -115,7 +115,7 @@ fn credentials_are_age_encrypted_and_synced_peer_to_peer() -> Result<()> {
 }
 
 #[test]
-fn revocation_rotates_dek_and_invalidates_old_one() -> Result<()> {
+fn m4_revocation_rotates_dek_and_invalidates_old_one() -> Result<()> {
     let pc = NodeIdentity::generate("pc");
     let nas = NodeIdentity::generate("nas");
     let mut keyring = PoolKeyring::new(&pc)?;

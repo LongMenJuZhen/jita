@@ -33,7 +33,7 @@ fn command(id: &str, text: &str) -> ClientCommand {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn daemon_serves_list_sessions_and_deduplicates_commands() -> Result<()> {
+async fn m5_daemon_serves_list_sessions_and_deduplicates_commands() -> Result<()> {
     let root = tmp();
     let dir = root.join("sessions");
     let ws = root.join("ws");

@@ -57,7 +57,7 @@ fn make_gate(dir: &Path, session: &str, epoch: u64, require_ack: bool) -> Result
 }
 
 #[test]
-fn gate_rejects_stale_lease_and_missing_replica_ack() -> Result<()> {
+fn m3_gate_rejects_stale_lease_and_missing_replica_ack() -> Result<()> {
     let root = tmp("lease");
     let dir = root.join("sessions");
     let (_server, _log, lease, socket) = make_gate(&dir, "s1", 3, true)?;
@@ -103,7 +103,7 @@ fn gate_rejects_stale_lease_and_missing_replica_ack() -> Result<()> {
 }
 
 #[test]
-fn git_wrapper_writes_intent_and_completion_over_unix_socket() -> Result<()> {
+fn m3_git_wrapper_writes_intent_and_completion_over_unix_socket() -> Result<()> {
     let root = tmp("wrapper");
     let dir = root.join("sessions");
     let (_server, log, _lease, socket) = make_gate(&dir, "s1", 3, false)?;
@@ -158,7 +158,7 @@ fn git_wrapper_writes_intent_and_completion_over_unix_socket() -> Result<()> {
 }
 
 #[test]
-fn failover_never_duplicates_push_or_message() -> Result<()> {
+fn m3_failover_never_duplicates_push_or_message() -> Result<()> {
     let root = tmp("failover");
     let dir = root.join("sessions");
     std::fs::create_dir_all(&dir)?;

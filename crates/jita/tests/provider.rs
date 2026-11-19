@@ -118,7 +118,7 @@ fn cli_json(args: &[&str], envs: &[(&str, String)]) -> Result<Value> {
 }
 
 #[test]
-fn real_provider_http_calls_drive_the_agent_loop() -> Result<()> {
+fn m0_real_provider_http_calls_drive_the_agent_loop() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
         "jita-provider-{}-{}",
         std::process::id(),

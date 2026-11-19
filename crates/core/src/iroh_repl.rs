@@ -96,7 +96,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn iroh_quic_batch_transfer_is_byte_identical() {
+    async fn m2_iroh_quic_batch_transfer_is_byte_identical() {
         let root = tmp();
         let driver_dir = root.join("driver");
         let standby_dir = root.join("standby");

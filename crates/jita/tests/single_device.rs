@@ -47,7 +47,7 @@ fn offline(args: &[&str]) -> Result<std::process::Output> {
 }
 
 #[test]
-fn single_device_works_without_cloudflare_or_network() -> Result<()> {
+fn m1_single_device_works_without_cloudflare_or_network() -> Result<()> {
     let root = tmp();
     let dir = root.join("sessions");
     let workspace = root.join("workspace");
@@ -55,6 +55,18 @@ fn single_device_works_without_cloudflare_or_network() -> Result<()> {
     std::fs::create_dir_all(&workspace)?;
     let dir_s = dir.to_str().unwrap().to_owned();
     let ws_s = workspace.to_str().unwrap().to_owned();
+
+    // ---- 证据 0：需要 user/net namespace 权限；无权限时明确跳过并说明 ----
+    let ns_ok = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "true"])
+        .output()?;
+    if !ns_ok.status.success() {
+        eprintln!(
+            "skip: 无 user/net namespace 权限（unshare 不可用），M1 单机断网门槛未运行：{}",
+            String::from_utf8_lossy(&ns_ok.stderr).trim()
+        );
+        return Ok(());
+    }
 
     // ---- 证据 1：netns 里确实没有外部网络（拔网线）----
     let probe = offline(&[

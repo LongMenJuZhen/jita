@@ -668,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn content_addressed_registry_and_capabilities() {
+    fn m2_content_addressed_registry_and_capabilities() {
         let root = std::env::temp_dir().join(format!("jita-models-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut registry = ModelRegistry::new(&root).unwrap();
@@ -693,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn vram_scheduler_queues_and_evicts_idle() {
+    fn m2_vram_scheduler_queues_and_evicts_idle() {
         let mut scheduler = VramScheduler::new(8000, Duration::from_secs(60));
         let hash = "sha256:abc";
         scheduler.submit(ModelRequest {

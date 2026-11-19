@@ -5,29 +5,30 @@
 #   ./scripts/verify-milestones.sh m3      只跑 M3 门槛
 #   ./scripts/verify-milestones.sh all     依次跑全部门槛
 #
-# 每项都是真实跑测试，不是静态清单；`cargo test --workspace` 是并集。
-# 新设计（PR #4）：MVP 只有 M0-M5 六步；统一模型服务/显存调度/按任务路由
-# 属于「MVP 之后」，其已有代码的回归测试并入 M2，不再单列 M6 门槛。
-# crates/core 与 crates/svc-session 分层后，框架核心的单元测试由 jita-core 跑。
+# 门槛按测试函数名前缀分组（m0_ / m1_ / …，文档 11 阶段 6）：
+# `cargo test --workspace <前缀>` 过滤，不再硬编码测试文件名，
+# 测试挪动位置不需要改这里。需要 root / user+net namespace 的测试
+# 在无权限时会打印 skip 原因（而不是悄悄通过）。
+# `cargo test --workspace` 是全量并集。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 declare -A GATE=(
-  [M0]="cargo test -p jita --test failover -- --nocapture ; cargo test -p jita --test gdk_failover -- --nocapture ; cargo test -p jita --test local_llm -- --nocapture ; cargo test -p jita --test provider_config -- --nocapture"
-  [M1]="cargo test -p jita --test checkpoint -- --nocapture ; cargo test -p jita --test single_device -- --nocapture"
-  [M2]="cargo test -p jita-core --lib replication -- --nocapture ; cargo test -p jita-core --lib iroh_repl -- --nocapture ; cargo test -p jita-local-models --lib -- --nocapture ; cargo test -p jita --test local_models -- --nocapture"
-  [M3]="cargo test -p jita --test handover -- --nocapture ; cargo test -p jita --test netns_failover -- --nocapture ; cargo test -p jita --test failover_drill -- --nocapture ; cargo test -p jita --test side_effect -- --nocapture"
-  [M4]="cargo test -p jita --test m4_credentials -- --nocapture ; cargo test -p jita --test env -- --nocapture"
-  [M5]="cargo test -p jita --test direct -- --nocapture ; cargo test -p jita --test window -- --nocapture ; cargo test -p jita --lib -- --nocapture"
+  [M0]="cargo test --workspace m0_ -- --nocapture"
+  [M1]="cargo test --workspace m1_ -- --nocapture"
+  [M2]="cargo test --workspace m2_ -- --nocapture"
+  [M3]="cargo test --workspace m3_ -- --nocapture"
+  [M4]="cargo test --workspace m4_ -- --nocapture"
+  [M5]="cargo test --workspace m5_ -- --nocapture"
 )
 
 declare -A DESC=(
-  [M0]="随机 kill -9 100 次不重复执行/不丢已提交记录；本地小模型(Ollama qwen3.5)跑通一个简单任务；UI 凭据配置闭环"
-  [M1]="随机 kill 100 次会话/工作区/浏览器登录状态一致；不配置 Cloudflare + 断网仍可用（内置本地仲裁、epoch）"
+  [M0]="随机 kill -9 100 次不重复执行/不丢已提交记录；本地小模型(Ollama qwen3.5)跑通一个简单任务；凭据配置闭环（UI 保存 → 无环境变量真实调用）"
+  [M1]="随机 kill 100 次会话/工作区/浏览器登录状态一致；不配置 Cloudflare + 断网（netns）仍可用（内置本地仲裁、epoch）"
   [M2]="热备在每个 seq 上与 driver 逐字节一致、断线重连追平、iroh QUIC 传输；端侧模型回归测试（MVP 后能力）"
   [M3]="断网 30 秒内 pc 接管、epoch+1、最多重做一次、旧 epoch 批次拒收、外部副作用不重复"
   [M4]="未批准节点拿不到密钥、吊销后旧 DEK 失效、env.toml/digest/只读根/真实包安装"
-  [M5]="原生 eframe/wgpu 窗口渲染（含「凭据」配置页）、客户端 iroh 直连指令去重、替补通知"
+  [M5]="原生 eframe/wgpu 窗口渲染（含「凭据」配置页）、客户端 iroh 直连指令去重、jita daemon 直连验收"
 )
 
 ORDER=(M0 M1 M2 M3 M4 M5)
@@ -42,12 +43,8 @@ fi
 run_gate() {
   local g="$1"
   echo "===== $g: ${DESC[$g]} ====="
-  IFS=';' read -ra cmds <<< "${GATE[$g]}"
-  for c in "${cmds[@]}"; do
-    c="$(echo "$c" | xargs)"
-    echo "+ $c"
-    bash -c "$c"
-  done
+  echo "+ ${GATE[$g]}"
+  bash -c "${GATE[$g]}"
 }
 
 if [[ "${1:-}" == "all" ]]; then

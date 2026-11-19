@@ -33,7 +33,7 @@ fn save_ui_config(path: &PathBuf) -> Result<()> {
 }
 
 #[test]
-fn saved_settings_are_read_by_harnessd() -> Result<()> {
+fn m0_saved_settings_are_read() -> Result<()> {
     let root = tmp();
     std::fs::create_dir_all(&root)?;
     let path = root.join("provider.toml");
@@ -61,7 +61,7 @@ fn saved_settings_are_read_by_harnessd() -> Result<()> {
 }
 
 #[test]
-fn saved_ui_config_drives_real_provider_without_env_vars() -> Result<()> {
+fn m0_saved_ui_config_drives_real_provider_without_env_vars() -> Result<()> {
     // 需要本地 Ollama + qwen3.5:0.8b；没有则跳过（CI 无模型时不算失败）
     let tags = Command::new("curl")
         .args([

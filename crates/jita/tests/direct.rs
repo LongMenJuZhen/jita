@@ -19,7 +19,7 @@ fn command(id: &str, text: &str) -> ClientCommand {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn client_direct_iroh_link_deduplicates_commands() -> Result<()> {
+async fn m5_client_direct_iroh_link_deduplicates_commands() -> Result<()> {
     let driver = Endpoint::builder(presets::Minimal)
         .alpns(vec![CLIENT_ALPN.to_vec()])
         .bind()

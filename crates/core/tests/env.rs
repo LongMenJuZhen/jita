@@ -67,7 +67,7 @@ fn extract_tree(workspace: &Path, tree: &str, target: &Path) -> Result<()> {
 }
 
 #[test]
-fn env_toml_digest_lock_readonly_root_and_checkpoint_sync() -> Result<()> {
+fn m4_env_toml_digest_lock_readonly_root_and_checkpoint_sync() -> Result<()> {
     let root = tmp_dir("main");
     let workspace = root.join("workspace");
     let session_dir = root.join("sessions");

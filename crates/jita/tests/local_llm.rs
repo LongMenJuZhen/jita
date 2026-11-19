@@ -65,7 +65,7 @@ fn local_tool_model() -> Result<Option<String>> {
 }
 
 #[test]
-fn local_small_model_drives_a_real_tool_call() -> Result<()> {
+fn m0_local_small_model_drives_a_real_tool_call() -> Result<()> {
     let model = match local_tool_model()? {
         Some(m) => m,
         None => {

@@ -42,7 +42,19 @@ fn nsenter(pid: u32, args: &[&str]) -> Result<std::process::Output> {
 }
 
 #[test]
-fn driver_network_namespace_outage_is_taken_over_within_30s() -> Result<()> {
+fn m3_driver_network_namespace_outage_is_taken_over_within_30s() -> Result<()> {
+    // 需要 user namespace + network namespace 权限；无权限时明确跳过并说明
+    // （而不是悄悄通过）。探测一次真实的 unshare。
+    let probe = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "true"])
+        .output()?;
+    if !probe.status.success() {
+        eprintln!(
+            "skip: 无 user/net namespace 权限（unshare 不可用），M3 断网门槛未运行：{}",
+            String::from_utf8_lossy(&probe.stderr).trim()
+        );
+        return Ok(());
+    }
     let root = tmp();
     std::fs::create_dir_all(&root)?;
     let ready = root.join("driver-ready");
