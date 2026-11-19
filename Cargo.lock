@@ -2717,12 +2717,12 @@ dependencies = [
  "anyhow",
  "eframe",
  "egui",
+ "harness-core",
  "harness-protocol",
  "iroh",
  "serde",
  "serde_json",
  "tokio",
- "toml 0.8.23",
 ]
 
 [[package]]
@@ -2786,7 +2786,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
- "toml 0.8.23",
 ]
 
 [[package]]
@@ -2796,7 +2795,6 @@ dependencies = [
  "anyhow",
  "clap",
  "harness-arbiter",
- "harness-client",
  "harness-core",
  "harness-protocol",
  "harness-session",

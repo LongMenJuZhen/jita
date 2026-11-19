@@ -4,9 +4,11 @@
 //! 自己的密钥，之后作为 iroh 节点直连 driver/热备，在本地解密。会话内容不上
 //! Cloudflare。egui 界面、通知与浏览器画面串流留到 M5 实现；这里先落地
 //! 「指令收件箱 + requestId 去重」这一正确性核心。
+//!
+//! 配置数据与文件 IO 在 `harness-core::config`（守护进程同一份代码），
+//! 本 crate 只保留 egui 绘制。
 
 pub mod node;
-pub mod settings;
 pub mod ui;
 
 use harness_protocol::Seq;

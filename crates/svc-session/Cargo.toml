@@ -21,5 +21,3 @@ goose-provider-types = { workspace = true }
 rmcp = { workspace = true }
 tokio-util = { workspace = true }
 rustls = { workspace = true }
-# 读取客户端「凭据」配置页保存的本机 provider.toml
-toml = { workspace = true }

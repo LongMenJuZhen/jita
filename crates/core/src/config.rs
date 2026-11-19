@@ -1,15 +1,62 @@
-//! 「凭据」配置页的状态与本机持久化（文档 06 / 09）。
+//! 模型提供方配置（本机 `provider.toml`）的读写与校验（文档 06 / 09）。
 //!
-//! 用户在原生客户端里填的模型提供方配置写进本机 `provider.toml`（权限 0600），
-//! harnessd 启动时读取；**不经 Cloudflare**。环境变量 `JITA_PROVIDER_*` 优先级
-//! 更高，方便临时覆盖或 CI 里跑验收。
+//! 客户端「凭据」页填的配置写进本机文件（权限 0600），harnessd 读取；
+//! **不经 Cloudflare**，节点之间的凭据同步走文档 04 的点对点机制。
+//! 环境变量 `JITA_PROVIDER_*` 优先级高于这份文件。
+//!
+//! 分两层：底层 `load` / `save` / `validate` 只碰数据与文件，守护进程直接用；
+//! `SettingsState` 在其上包一层客户端界面状态（掩码显示、操作反馈）。
 
 use anyhow::{Context, Result, bail};
-use harness_protocol::{
-    ProviderSettings, provider_config_path,
-};
+use harness_protocol::{ProviderSettings, provider_config_path};
 use std::path::Path;
 
+/// 读配置文件；文件不存在时返回默认值（不算错误，调用方视为「未配置」）。
+pub fn load(path: &Path) -> Result<ProviderSettings> {
+    if !path.exists() {
+        return Ok(ProviderSettings::default());
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("读取 {}", path.display()))?;
+    toml::from_str::<ProviderSettings>(&text)
+        .with_context(|| format!("解析 {}", path.display()))
+}
+
+/// 保存配置：目录自动创建，文件权限 0600（含 API key）。
+pub fn save(path: &Path, settings: &ProviderSettings) -> Result<()> {
+    let text = toml::to_string_pretty(settings).context("序列化 provider.toml")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("创建配置目录 {}", parent.display()))?;
+    }
+    std::fs::write(path, text).with_context(|| format!("写入 {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// 校验必填项；关闭状态不校验（方便先清空再保存）。
+pub fn validate(settings: &ProviderSettings) -> Result<()> {
+    if !settings.enabled {
+        return Ok(());
+    }
+    let url = settings.base_url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        bail!("Base URL 必须以 http:// 或 https:// 开头");
+    }
+    if url.contains(char::is_whitespace) {
+        bail!("Base URL 不能包含空白");
+    }
+    if settings.model.trim().is_empty() {
+        bail!("模型名不能为空");
+    }
+    Ok(())
+}
+
+/// 客户端「凭据」页的界面状态：配置数据 + 掩码显示与操作反馈。
 #[derive(Clone, Debug)]
 pub struct SettingsState {
     pub settings: ProviderSettings,
@@ -34,16 +81,8 @@ impl Default for SettingsState {
 impl SettingsState {
     /// 从指定路径读配置；文件不存在时返回空配置（不算错误）。
     pub fn load(path: &Path) -> Result<Self> {
-        let settings = if path.exists() {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("读取 {}", path.display()))?;
-            toml::from_str::<ProviderSettings>(&text)
-                .with_context(|| format!("解析 {}", path.display()))?
-        } else {
-            ProviderSettings::default()
-        };
         Ok(Self {
-            settings,
+            settings: load(path)?,
             show_api_key: false,
             status: String::new(),
             status_ok: true,
@@ -68,38 +107,14 @@ impl SettingsState {
         self.status = msg.into();
     }
 
-    /// 校验必填项（关闭状态下不校验，方便先清空再保存）。
     pub fn validate(&self) -> Result<()> {
-        if !self.settings.enabled {
-            return Ok(());
-        }
-        let url = self.settings.base_url.trim();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            bail!("Base URL 必须以 http:// 或 https:// 开头");
-        }
-        if url.contains(char::is_whitespace) {
-            bail!("Base URL 不能包含空白");
-        }
-        if self.settings.model.trim().is_empty() {
-            bail!("模型名不能为空");
-        }
-        Ok(())
+        validate(&self.settings)
     }
 
-    /// 保存到指定路径，目录自动创建，文件权限 0600（含 API key）。
+    /// 保存到指定路径（含校验）。
     pub fn save(&mut self, path: &Path) -> Result<()> {
         self.validate()?;
-        let text = toml::to_string_pretty(&self.settings).context("序列化 provider.toml")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("创建配置目录 {}", parent.display()))?;
-        }
-        std::fs::write(path, text).with_context(|| format!("写入 {}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        save(path, &self.settings)?;
         self.note(true, format!("已保存到 {}", path.display()));
         Ok(())
     }
@@ -205,9 +220,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn tmp_path() -> PathBuf {
+    /// 本测试专用的临时目录（结束时整个删掉；绝不能动 `/tmp` 本身）。
+    fn tmp_dir() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "jita-settings-{}-{}",
+            "jita-config-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -218,17 +234,17 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_permissions() {
-        let path = tmp_path();
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        let mut s = SettingsState::default();
-        s.settings.enabled = true;
-        s.settings.base_url = "https://api.example.com".into();
-        s.settings.api_key = "sk-secret-1234567890".into();
-        s.settings.model = "gpt-4o-mini".into();
-        s.settings.system_prompt = "system".into();
-        s.settings.kickoff_prompt = "do it".into();
-        s.save(&path).unwrap();
-        assert!(s.status_ok);
+        let root = tmp_dir();
+        let path = root.join("provider.toml");
+        let settings = ProviderSettings {
+            enabled: true,
+            base_url: "https://api.example.com".into(),
+            api_key: "sk-secret-1234567890".into(),
+            model: "gpt-4o-mini".into(),
+            system_prompt: "system".into(),
+            kickoff_prompt: "do it".into(),
+        };
+        save(&path, &settings).unwrap();
 
         #[cfg(unix)]
         {
@@ -237,47 +253,53 @@ mod tests {
             assert_eq!(mode, 0o600, "含 API key 的配置文件权限应为 0600");
         }
 
-        let loaded = SettingsState::load(&path).unwrap();
-        assert_eq!(loaded.settings, s.settings);
-        assert_eq!(loaded.settings.api_key, "sk-secret-1234567890");
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded, settings);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_returns_default_when_file_missing() {
+        let path = tmp_dir().join("nope.toml");
+        assert_eq!(load(&path).unwrap(), ProviderSettings::default());
     }
 
     #[test]
     fn validation_rejects_bad_url_and_empty_model() {
-        let mut s = SettingsState::default();
-        s.settings.enabled = true;
-        s.settings.base_url = "not-a-url".into();
-        assert!(s.validate().is_err());
-        s.settings.base_url = "https://api.example.com".into();
-        s.settings.model = String::new();
-        assert!(s.validate().is_err());
-        s.settings.model = "qwen3.5:0.8b".into();
-        assert!(s.validate().is_ok());
+        let mut s = ProviderSettings {
+            enabled: true,
+            base_url: "not-a-url".into(),
+            ..Default::default()
+        };
+        assert!(validate(&s).is_err());
+        s.base_url = "https://api.example.com".into();
+        assert!(validate(&s).is_err(), "模型名为空应被拒");
+        s.model = "qwen3.5:0.8b".into();
+        assert!(validate(&s).is_ok());
         // 关闭状态不校验
-        s.settings.enabled = false;
-        s.settings.base_url.clear();
-        assert!(s.validate().is_ok());
+        s.enabled = false;
+        s.base_url.clear();
+        assert!(validate(&s).is_ok());
     }
 
     #[test]
     fn api_key_is_never_shown_in_full() {
-        let mut s = SettingsState::default();
-        assert_eq!(s.masked_api_key(), "（未填写）");
-        s.settings.api_key = "sk-secret-1234567890".into();
-        let masked = s.masked_api_key();
+        let mut state = SettingsState::default();
+        assert_eq!(state.masked_api_key(), "（未填写）");
+        state.settings.api_key = "sk-secret-1234567890".into();
+        let masked = state.masked_api_key();
         assert!(!masked.contains("secret"));
         assert!(masked.starts_with("sk-") && masked.ends_with("7890"));
     }
 
     #[test]
     fn ollama_preset_uses_qwen35_and_local_endpoint() {
-        let mut s = SettingsState::default();
-        s.apply_ollama_preset();
-        assert!(s.settings.enabled);
-        assert_eq!(s.settings.base_url, "http://127.0.0.1:11434");
-        assert_eq!(s.settings.model, "qwen3.5:0.8b");
-        assert!(s.validate().is_ok());
+        let mut state = SettingsState::default();
+        state.apply_ollama_preset();
+        assert!(state.settings.enabled);
+        assert_eq!(state.settings.base_url, "http://127.0.0.1:11434");
+        assert_eq!(state.settings.model, "qwen3.5:0.8b");
+        assert!(state.validate().is_ok());
     }
 
     #[test]

@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 # M5：原生 Rust 桌面客户端（egui + wgpu），作为 iroh 节点直连 driver/热备。
-# 三栏 UI、指令收件箱、以及「凭据」配置页（本机 provider.toml）。
+# 三栏 UI、指令收件箱、以及「凭据」配置页（egui 绘制；数据与文件 IO 在
+# harness-core::config，与守护进程同一份代码）。
 [dependencies]
 harness-protocol = { workspace = true }
+harness-core = { workspace = true }
 egui = "0.37.0"
 eframe = "0.37.0"
 iroh = { workspace = true }
@@ -15,4 +17,3 @@ tokio = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }

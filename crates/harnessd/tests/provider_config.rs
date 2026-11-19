@@ -26,7 +26,7 @@ fn tmp() -> PathBuf {
 
 /// 用客户端的 `SettingsState::save` 写一份配置，模拟用户在配置页点「保存」。
 fn save_ui_config(path: &PathBuf) -> Result<()> {
-    let mut s = harness_client::settings::SettingsState::default();
+    let mut s = harness_core::config::SettingsState::default();
     s.apply_ollama_preset(); // 本地 Ollama · qwen3.5:0.8b
     s.save(path)?;
     Ok(())
@@ -47,7 +47,7 @@ fn saved_settings_are_read_by_harnessd() -> Result<()> {
     assert!(!cfg.system_prompt.is_empty());
 
     // 关闭状态 / 路径不存在都回退到脚本推理
-    let mut disabled = harness_client::settings::SettingsState::default();
+    let mut disabled = harness_core::config::SettingsState::default();
     disabled.settings.enabled = false;
     disabled.settings.base_url = "https://api.example.com".into();
     disabled.settings.model = "gpt-4o-mini".into();

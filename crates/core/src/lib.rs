@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 pub mod browser;
 pub mod checkpoint;
+pub mod config;
 pub mod container;
 pub mod crypto;
 pub mod env;

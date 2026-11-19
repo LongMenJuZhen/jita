@@ -13,10 +13,9 @@
 
 use egui::{Color32, RichText, Ui};
 
-use crate::{
-    ClientCommand, CommandKind, SessionSummary,
-    settings::SettingsState,
-};
+use harness_core::config::SettingsState;
+
+use crate::{ClientCommand, CommandKind, SessionSummary};
 
 pub const SIDEBAR_WIDTH: f32 = 248.0;
 pub const INSPECTOR_WIDTH: f32 = 368.0;

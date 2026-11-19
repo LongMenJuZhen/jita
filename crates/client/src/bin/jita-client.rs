@@ -10,11 +10,8 @@
 //! `--open-settings` 打开「凭据」配置页（docs/09），用于无人工干预的窗口验收。
 
 use eframe::egui;
-use harness_client::{
-    ClientCommand, SessionSummary,
-    settings::SettingsState,
-    ui::{AppState, ReplicaStatus, render},
-};
+use harness_client::{ClientCommand, SessionSummary, ui::{AppState, ReplicaStatus, render}};
+use harness_core::config::SettingsState;
 
 struct JitaApp {
     state: AppState,
