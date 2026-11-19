@@ -12,7 +12,7 @@ use eframe::egui;
 use harness_core::config::SettingsState;
 
 use crate::gui::ui::{AppState, ReplicaStatus, render};
-use crate::link::{ClientCommand, SessionSummary};
+use crate::link::ClientCommand;
 
 struct JitaApp {
     state: AppState,
@@ -23,30 +23,24 @@ struct JitaApp {
 
 impl JitaApp {
     fn new(smoke_frames: usize, open_settings: bool) -> Self {
+        // 会话列表 / driver / epoch 来自本机节点（文档 11 阶段 4）：
+        // 扫描本机会话目录；单机模式下 driver 就是本机节点。
+        let dir = crate::node::default_sessions_dir();
+        let sessions = crate::node::scan::scan_sessions(&dir).unwrap_or_default();
+        let epoch = sessions.first().map(|s| s.epoch).unwrap_or(0);
         let state = AppState {
-            pool_name: "my-pool".into(),
-            selected: Some("s1".into()),
-            driver: Some("mac-vm".into()),
-            epoch: 3,
-            replica: ReplicaStatus::Synced("pc".into()),
-            sessions: vec![
-                SessionSummary {
-                    session_id: "s1".into(),
-                    last_seq: 42,
-                    driver: Some("mac-vm".into()),
-                },
-                SessionSummary {
-                    session_id: "s2".into(),
-                    last_seq: 7,
-                    driver: None,
-                },
-            ],
-            needs_you: vec!["批准一次 git push".into()],
-            notifications: vec!["发生替补 · epoch 3 → 4".into()],
+            pool_name: "jita".into(),
+            selected: None,
+            driver: Some(crate::node::LOCAL_NODE.into()),
+            epoch,
+            replica: ReplicaStatus::None,
+            sessions,
+            needs_you: Vec::new(),
+            notifications: Vec::new(),
             // 从本机 provider.toml 载入「凭据」配置页
             settings: SettingsState::load_default(),
             settings_open: open_settings,
-            ..Default::default()
+            timeline: Vec::new(),
         };
         Self {
             state,

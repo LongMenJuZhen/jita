@@ -8,6 +8,7 @@
 pub mod cli;
 pub mod dev;
 pub mod link;
+pub mod node;
 
 #[cfg(feature = "gui")]
 pub mod gui;

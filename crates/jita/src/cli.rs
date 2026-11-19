@@ -20,10 +20,19 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// 无头节点，前台运行（Ctrl-C 退出）
-    Daemon,
-    /// 打印本机节点与会话列表
-    Status,
+    /// 无头节点，前台运行（Ctrl-C 退出）。会话目录默认 $HOME/jita/sessions，
+    /// 可用 JITA_SESSIONS_DIR 或 --dir 覆盖
+    Daemon {
+        /// 会话目录（默认 $HOME/jita/sessions）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// 打印本机节点与会话列表（读本机状态，不要求 daemon 在跑）
+    Status {
+        /// 会话目录（默认 $HOME/jita/sessions）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
     /// 开发与验收子命令（不面向最终用户）
     Dev {
         #[command(subcommand)]

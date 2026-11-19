@@ -94,32 +94,43 @@ pub async fn serve_client(
     for _ in 0..count {
         let incoming = endpoint.accept().await.context("iroh accept 结束")?;
         let conn = incoming.await?;
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let data = recv.read_to_end(MAX_MESSAGE).await?;
-        if data.len() < 8 {
-            bail!("客户端请求太短");
-        }
-        let len = u64::from_le_bytes(data[..8].try_into()?) as usize;
-        let request: ClientRequest = serde_json::from_slice(&data[8..8 + len])?;
-        let reply = match &request {
-            ClientRequest::Command(command) => {
-                let accepted = inbox.lock().await.submit(command.clone());
-                ClientReply::CommandAck {
-                    request_id: command.request_id.clone(),
-                    accepted,
-                }
-            }
-            ClientRequest::ListSessions => ClientReply::Sessions {
-                sessions: summaries.clone(),
-            },
-        };
-        let bytes = serde_json::to_vec(&reply)?;
-        send.write_all(&bytes).await?;
-        send.finish()?;
-        conn.closed().await;
+        let request = handle_connection(conn, &inbox, &summaries).await?;
         received.push(request);
     }
     Ok(received)
+}
+
+/// 一条客户端连接：读一个 `ClientRequest`，写一个 `ClientReply`。
+/// daemon 的监听循环与测试共用这里的组帧语义。
+pub async fn handle_connection(
+    conn: iroh::endpoint::Connection,
+    inbox: &Arc<Mutex<CommandInbox>>,
+    summaries: &[SessionSummary],
+) -> Result<ClientRequest> {
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let data = recv.read_to_end(MAX_MESSAGE).await?;
+    if data.len() < 8 {
+        bail!("客户端请求太短");
+    }
+    let len = u64::from_le_bytes(data[..8].try_into()?) as usize;
+    let request: ClientRequest = serde_json::from_slice(&data[8..8 + len])?;
+    let reply = match &request {
+        ClientRequest::Command(command) => {
+            let accepted = inbox.lock().await.submit(command.clone());
+            ClientReply::CommandAck {
+                request_id: command.request_id.clone(),
+                accepted,
+            }
+        }
+        ClientRequest::ListSessions => ClientReply::Sessions {
+            sessions: summaries.to_vec(),
+        },
+    };
+    let bytes = serde_json::to_vec(&reply)?;
+    send.write_all(&bytes).await?;
+    send.finish()?;
+    conn.closed().await;
+    Ok(request)
 }
 
 #[cfg(test)]

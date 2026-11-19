@@ -30,6 +30,7 @@ async fn client_direct_iroh_link_deduplicates_commands() -> Result<()> {
         session_id: "s1".into(),
         last_seq: 42,
         driver: Some("pc".into()),
+        epoch: 4,
     }];
     let serve = tokio::spawn({
         let ep = driver.clone();

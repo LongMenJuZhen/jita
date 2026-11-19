@@ -72,7 +72,7 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            pool_name: "my-pool".into(),
+            pool_name: "jita".into(),
             sessions: Vec::new(),
             selected: None,
             timeline: Vec::new(),
@@ -490,6 +490,7 @@ mod tests {
                 session_id: "s1".into(),
                 last_seq: 42,
                 driver: Some("pc".into()),
+                epoch: 4,
             }],
             timeline: vec![
                 TimelineItem::User("转成 Excel".into()),

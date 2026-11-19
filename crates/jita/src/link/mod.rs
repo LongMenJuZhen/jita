@@ -31,6 +31,8 @@ pub struct SessionSummary {
     pub session_id: String,
     pub last_seq: Seq,
     pub driver: Option<String>,
+    /// 该会话当前的 epoch（来自日志最后一条记录）
+    pub epoch: u64,
 }
 
 /// driver 侧收件箱（文档 05「指令怎么送到 driver」）。

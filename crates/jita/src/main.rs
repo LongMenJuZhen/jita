@@ -7,13 +7,24 @@ use jita::cli::{Cli, Command};
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Some(Command::Daemon) => {
-            // 阶段 4 接入 iroh 监听与 ClientRequest 处理；先给出明确占位
-            println!("jita daemon：尚未接入 iroh 监听（阶段 4）；当前可用 `jita dev` 子命令跑会话");
-            Ok(())
+        Some(Command::Daemon { dir }) => {
+            let dir = dir.unwrap_or_else(jita::node::default_sessions_dir);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(jita::node::daemon::run(dir))
         }
-        Some(Command::Status) => {
-            println!("jita status：尚未实现（阶段 4 扫描会话目录）");
+        Some(Command::Status { dir }) => {
+            let dir = dir.unwrap_or_else(jita::node::default_sessions_dir);
+            let sessions = jita::node::scan::scan_sessions(&dir)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "node": jita::node::LOCAL_NODE,
+                    "sessions_dir": dir.display().to_string(),
+                    "sessions": sessions,
+                })
+            );
             Ok(())
         }
         Some(Command::Dev { command: dev }) => jita::dev::run(dev),
