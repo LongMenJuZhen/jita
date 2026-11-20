@@ -56,7 +56,8 @@ HTML/JSON 文件（自包含、明确不上传云端）。命令模板支持 `$1
 
 agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 `.jita/config.toml`
 合并，支持内联 agents/命令、额外 instructions/skills/references、全局权限、default_agent、
-写后格式化 formatter、LSP servers；`jita agent config` 查看解析结果。外部语言服务器二进制
+写后格式化 formatter（26 个内置格式化器 + 条件启用 + `environment`）、LSP servers；
+`jita agent config` 查看解析结果。外部语言服务器二进制
 （rust-analyzer 等）与格式化器需本机安装，未配置时明确报错。
 
 自动压缩在 `config.toml` 的 `[compaction]`（`auto`/`max_chars`/`buffer`/`keep`/

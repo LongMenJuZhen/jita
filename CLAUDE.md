@@ -28,7 +28,7 @@
 - agent 功能对照 opencode 见 `docs/15-agent-features.md`：`jita-agent` 提供内置/自定义 agent、权限闸门、工具注册表、system prompt、@ 引用、命令、skills、压缩/标题/摘要、hooks、MCP；`jita agent list|show|tools|run|title|summary|compact`，GUI 里 `Ctrl+Shift+A` 切换、Tab 循环切换、`@` 补全、权限/todo/hooks 卡片；agent 级 `model/temperature/top_p/steps` 覆盖 provider，hooks 在 GDK `call()` 里真实触发；`jita agent permission …`（once/always/reject 持久化）、`jita agent subtask …`（真实子会话）、`title/summary/compact --model`（接真实模型）；`config.toml`（内联 agents/命令、额外 instructions/skills/references、全局权限、formatter/LSP、`jita agent config`）、写后格式化、stdio LSP 诊断客户端与 `lsp-diagnostics` 工具；8 域 hooks 事件总线（域过滤注册/触发）、运行时自动压缩（provider 请求边界折叠、脚本零回归、config.compaction 驱动）；instruction 发现语义对齐 opencode（AGENTS.md 优先 / CLAUDE.md 回退 / 全局 `~/.claude/CLAUDE.md` 回退 / global 先渲染 / `jita agent config` 的 `discovered_instructions` 可见证据）；`external_directory` 路径权限动作接线（越界路径默认询问、批准后放行、`~`/`$HOME` 展开、`safe_path` 越界拦截、option 透传）；工具族真实化（worktree/artifact/automation/mcp 精确名子工具做真实动作，非契约返回）、
 opencode 精确名对齐、`Policy.direct` 分流（命名空间子工具不进主模型清单、由 codemode 编排）、
 `codemode` 按调用计划逐个真实执行；`config.tool_output` 截断落盘 + `output_path`、
-`jita agent share` 本地导出 HTML/JSON、命令模板 `$N` 吞并/自动追加 input（文档 15 阶段 A–M）。
+`jita agent share` 本地导出 HTML/JSON、命令模板 `$N` 吞并/自动追加 input；formatter 全量对齐 opencode `builtins.ts`（26 内置 + `FormatterEnable` 条件启用 findUp/依赖/`--help` + `BUN_BE_BUN` environment）（文档 15 阶段 A–N）。
 - 多机链路见 `docs/13-cloudflare.md`：`jita cloud deploy|status|disconnect|destroy`、`jita dev coordinator-sim`（本地模拟，不依赖 Cloudflare）、`Ctrl+Shift+M` 多机页。Cloudflare API Token 只在内存；`coordinator.toml` / `node.key` 本机 0600。
 
 ## 仓库结构

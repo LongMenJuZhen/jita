@@ -29,7 +29,7 @@
 | hooks | `tool.execute.before/after`、permission、compaction、title；`session`/`tool`/`permission`/`shell`/`aisdk` 等域与域过滤注册 | `hooks`（8 域 15 事件，`HookDomain`/`register`/`has`/`fire`）+ GDK/provider 运行时触发 |
 | 模型 | agent 级 `model`/`variant`/`temperature`/`top_p`、`request` headers/body | `definition` + `jita-session::provider` |
 | 输出 | 截断、metadata、diff | `tools::ToolResult` |
-| 写后格式化 | `formatter.ts` 内置表（rustfmt/gofmt/prettier/clang-format/black/shfmt…），按扩展名匹配 + 可执行文件探测 + `$FILE` 模板，写后自动跑 | `formatter`（内置 11 个）+ `tools::fs` 的 `format_written`，由 `config.formatter` 覆盖 |
+| 写后格式化 | `core/formatter/builtins.ts` **26 个**内置格式化器，按扩展名匹配 + 条件启用（findUp `package.json` 依赖 / `biome.json` / `.clang-format` / `.ocamlformat` / `composer.json` / `ruff.toml`、`air`/`uv` 的 `--help` 探测）+ `BUN_BE_BUN` environment + `$FILE` 模板，写后自动跑 | `formatter`（内置 26 个 + `FormatterEnable` 条件）+ `tools::fs` 的 `format_written`，由 `config.formatter` 每条目 `disabled`/`command`/`extensions`/`environment` 覆盖 |
 | LSP 诊断 | `config.lsp` servers（`command`/`extensions`/`env`/`initialization`/`disabled`）→ diagnostics | `lsp::LspClient`（stdio、`Content-Length` 帧、initialize→didOpen→publishDiagnostics→shutdown）+ `lsp-diagnostics` 工具 |
 | 配置 | `config.toml`：`default_agent`/`model`/`permissions`/`agents`/`commands`/`instructions`/`skills`/`references`/`formatter`/`lsp` + 声明式字段（`watcher`/`plugins`/`mcp`/`compaction`/`worktree`/`warming`/`websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`） | `config::AgentConfig`（全局→项目合并，`JITA_CONFIG_DIR` 覆盖）+ `jita agent config` |
 
@@ -105,6 +105,13 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     成本地 HTML/JSON 文件（自包含深色时间线，明确标注不上传云端）；命令模板对齐
     `core/config/plugin/command.ts:177-191`——`$1..$N` 最后一个占位符吞并剩余参数、
     无占位符自动追加 input、`$10` 等多位占位符不被 `$1` 前缀误伤（单次扫描展开）。
+14. **N formatter 子系统全量对齐**：对照 opencode `core/formatter/builtins.ts`，内置表从
+    11 个扩到精确 **26 个**（gofmt/mix/oxfmt/prettier/biome/zig/clang-format/ktlint/ruff/
+    air/uv/rubocop/standardrb/htmlbeautifier/dart/ocamlformat/terraform/latexindent/gleam/
+    shfmt/nixfmt/rustfmt/pint/ormolu/cljfmt/dfmt），并实现 opencode 的**条件启用**语义
+    （`FormatterEnable`：`Executable` / `ConfigFiles` findUp / `ConfigContains` 依赖探测 /
+    `HelpContains` / `HelpSucceeds` / `Any` 组合）+ per-entry `environment`（`BUN_BE_BUN=1`）
+    传给格式化器进程；`FormatterSpec` 补 `enable`/`environment` 字段（serde default 零回归）。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -116,7 +123,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
 - LSP：实现了完整的 stdio LSP 客户端与 `lsp-diagnostics` 工具，但**外部语言服务器二进制**
   （rust-analyzer/gopls/tsserver…）需要用户本机安装并在 `config.lsp` 声明；未配置时明确报错。
-- formatter：内置表按扩展名探测可执行文件，机器上没装对应格式化器就跳过（不静默改文件）。
+- formatter：内置表精确对齐 opencode 的 26 个格式化器 + 条件启用（阶段 N）；按扩展名、
+  项目配置/依赖、`--help` 探测决定是否启用，机器上没装对应二进制就跳过（不静默改文件）。
+  ruff/air/uv 用 `--help` / 配置文件探测近似 opencode 的 Effect（不引入 JS 运行时），
+  `prettier`/`biome` 等需项目里有对应配置或依赖才启用，避免格式化无关项目。
 - config.references 的 `git` 源只保留解析，不做 clone（需网络 + 凭据）；`local` 源完整可用。
 - config 的声明式字段保留解析。这里**如实区分**（对照 opencode v2.3.0 源码核查，避免
   用「需外部服务/架构不同」一句话把能本地做的也搪塞过去）：
@@ -136,7 +146,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–M）
+## 6. 实现状态与证据（阶段 A–N）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -152,7 +162,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | GUI 状态（注册表/选择/@ 提及、@ 补全/PickMention、权限/todo/hooks 卡片时间线投影） | `cargo test -p jita --test agent_gui_state`（3 项）+ 真窗口截图 `docs/story-shots/17`–`21` |
 | 权限批准闭环（持久规则 + reply + GUI 按钮 + 重跑放行）、task 真实子会话、title/summary/compact 调模型 | `cargo test -p jita-agent permission::tests`（7 项）、`cargo test -p jita --test agent_runtime`（11 项，含 `permission_ask_then_always_reply_allows_rerun`、`subtask_list_and_run_starts_a_real_child_session`、`title_summary_compact_use_real_model_and_fallback_explicitly`）、`cargo test -p jita --test permission_gui`（1 项） |
 | config 层（内联 agents/commands、全局权限、额外 instructions/skills/references、formatter/LSP 配置） | `cargo test -p jita --test agent_config`（4 项端到端：`config` 命令、list/show/tools 接线、项目级合并、真实会话写后格式化）、`cargo test -p jita-agent config::tests`（3 项） |
-| 写后格式化（写/编辑/补丁后按扩展名跑格式化器） | `cargo test -p jita-agent formatter::tests`（3 项）、`tools::fs::tests::write_runs_configured_formatter_and_reports_outcome`、真实会话端到端 `agent_config::write_after_format_…` |
+| 写后格式化（26 内置 + 条件启用 + environment，阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项：26 个数量、条件类型/BUN env、`ConfigContains` findUp 依赖、`ConfigFiles`/`Any`、environment 传给进程、真实 rustfmt、disabled 跳过）、`config::tests`（`FormatterSpec` 字段 serde default）、`tools::fs::tests::write_runs_configured_formatter_and_reports_outcome`；`jita agent config` 输出 26 个 `formatter_specs`；真窗口截图 `docs/story-shots/32` |
 | LSP 诊断（stdio Content-Length 帧、initialize→didOpen→publishDiagnostics、agent 工具） | `cargo test -p jita-agent lsp::tests`（5 项，含 mock LSP server 全流程 + `lsp-diagnostics` 经 Registry 调用） |
 | 额外 instructions / 命名引用源展开 | `cargo test -p jita-agent prompt::tests` / `reference::tests`（config instructions 注入 system prompt、`@<name>/<path>` 展开） |
 | 域化 hooks（8 域 15 事件、域过滤注册、运行时触发） | `cargo test -p jita-agent hooks::tests`（5 项）、`cargo test -p jita-session agent_runtime::tests::runtime_hook_bus_covers_all_eight_domains`（1 项）；真窗口截图 `docs/story-shots/27` |
@@ -162,7 +172,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 工具族真实化 + 精确名 + Policy.direct + codemode 真实执行（阶段 L） | `cargo test -p jita-agent actions::tests`（5 项：worktree 真实 git add/list/remove、artifact CRUD、automation 生命周期、models/mcp/session_read、名称防穿越）+ `codemode::tests`（3 项：真实执行命名空间子工具、deny 不可借 codemode 绕过、禁嵌套）+ `tools::tests::namespaced_subtools_hidden_from_model_but_in_full_registry`（1 项）、`cargo test -p jita --test agent_actions`（1 项端到端：codemode 编排 `artifact_create` 真实写文件、链完整）；`jita agent tools` 输出 49 全量 / 32 主模型 / 17 命名空间；M0 小模型真实通过（非跳过）；真窗口截图 `docs/story-shots/30` |
 | 纯本地 config 能力接线 + 命令模板细则（阶段 M） | `cargo test -p jita-agent command::tests`（6 项：`$N` 吞并、无占位符追加、`$10` 不误伤等）+ `config::tests::tool_output_max_bytes_drives_char_limit`（1 项）+ `tools::tests::output_is_truncated`（截断落盘 `output_path`）、`cargo test -p jita --test agent_share`（2 项端到端：share 导出 HTML/JSON 链完整不上传云端 / `config.tool_output.max_bytes=40` 驱动截断并落盘 301 字节完整输出）；真窗口截图 `docs/story-shots/31` |
 | 验收可靠性（阶段 M） | `verify-milestones.sh` 的 M0 门槛加 `--test-threads=1`：两个真实模型（Ollama）测试并发会抢同一个本地模型、小模型偶发不产生 tool_call 导致偶发 FAILED；串行后连续复跑 `all` 稳定 `exit=0 / 267 ok / 0 FAILED` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **217 passed / 0 failed**（`verify-milestones.sh all` exit=0，267 ok） |
+| formatter 全量对齐（阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项）、`config::tests`（3 项）；`jita agent config` 显示 27 个 `formatter_specs`（26 内置 + 自定义 marker，含 ruff/pint/air/uv/biome）；真窗口写后格式化 `demo.fmt` 含 `FORMATTED:ENV_OK`（environment 注入生效）、RESULT 含 `formatted` metadata；截图 `docs/story-shots/32` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **221 passed / 0 failed**（`verify-milestones.sh all` exit=0，267 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -208,4 +219,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   完整输出（301 字节）落盘到 `sessions/tool-output/tool_*.txt`、完成记录含 `output_path`，
   同会话已导出 `s1.share.html`（5 条记录、chain_valid）——证明阶段 M 改动后 GUI 会话
   时间线正常、不死循环，截断落盘与本地导出在真实桌面可见；截图 `docs/story-shots/31`。
+- **阶段 N**：`config.toml` 定义自定义 formatter（`.fmt` + `environment
+  JITA_FMT_MARKER=ENV_OK`），provider mock 让模型写 `demo.fmt`，GUI 时间线渲染
+  `· write_file demo.fmt → 13 bytes` 工具行、会话正常收尾；`demo.fmt` 实际含
+  `FORMATTED:ENV_OK`（写后格式化 + environment 注入真实生效）、RESULT 含 `formatted`
+  metadata、`jita agent config` 显示 27 个 formatter_specs（26 内置对齐 + 自定义）——
+  证明 formatter 全量对齐在真实桌面可见；截图 `docs/story-shots/32`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

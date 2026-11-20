@@ -188,3 +188,15 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 补充可见证据（已通过）：`cargo test -p jita-agent command::tests`（6 项：`$1..$N` 最后一个占位符吞并剩余参数、无占位符自动追加 input、`$10` 不被 `$1` 前缀误伤、shell/`@file` 展开）、`config::tests::tool_output_max_bytes_drives_char_limit`（1 项：`max_bytes` → 输出字符上限）、`tools::tests::output_is_truncated`（截断落盘 `output_path`、完整输出可回读）、`cargo test -p jita --test agent_share`（2 项端到端：share 导出 HTML/JSON 链完整且明确不上传云端 / `config.tool_output.max_bytes=40` 驱动截断并落盘 301 字节完整输出）、`cargo test --workspace` 217/0、`verify-milestones.sh all` exit=0（267 ok）、M0 小模型真实通过（非跳过）。
 
 > 说明：阶段 M 兑现 docs/15 第 5 节此前如实标注的「纯本地待补」两项——`tool_output`（截断落盘 + config 阈值）与 `share`（本地导出 HTML/JSON）。`share` 只做纯本地导出，云端上传需要外部服务/凭据，属 C 类差异、明确不接线；剩下的 `snapshots`/`media`/`watcher`/`experimental` 仍如实列为「纯本地可做、尚未接线」，不谎称已做。
+
+## agent 阶段 N 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-N-gui/home`，会话目录 `/tmp/jita-N-gui/sessions`：工作区 `config.toml` 定义一个自定义 formatter `.fmt` + `environment JITA_FMT_MARKER=ENV_OK`，provider mock 让模型调用 `write_file` 写 `demo.fmt`）。截图见 `docs/story-shots/32`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| N1 formatter 全量对齐（26 内置 + 条件启用 + environment） | `launch_app`（带该 sessions 目录）→ `focus_window` → `screenshot` | GUI 时间线渲染 `· write_file demo.fmt → 13 bytes` 工具行、会话正常收尾；`demo.fmt` 实际含 `FORMATTED:ENV_OK`（写后格式化真实生效且 environment 注入到进程）、RESULT 含 `formatted` metadata；`jita agent config` 显示 27 个 `formatter_specs`（26 内置精确对齐 opencode `builtins.ts` + 自定义 marker，含 ruff/pint/air/uv/biome）——证明阶段 N 改动后 GUI 正常、不死循环，条件启用与 environment 在真实桌面可见 | `32-formatter-alignment.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent formatter::tests`（7 项：26 个内置数量、`FormatterEnable` 条件类型与 `BUN_BE_BUN`、`ConfigContains` 的 findUp 依赖探测、`ConfigFiles`/`Any` 组合、environment 传给格式化器进程、真实 rustfmt 就地格式化、disabled/缺命令跳过）、`config::tests`（`FormatterSpec` 新增 `enable`/`environment` 字段 serde default 零回归）、`cargo test --workspace` 221/0、`verify-milestones.sh all` exit=0（267 ok）、wasm release 1.7M、无头构建无 iced/wgpu、M0 小模型真实通过（非跳过）。
+
+> 说明：阶段 N 把对照表声称的「内置 11 个 formatter」升级为**精确对齐 opencode `core/formatter/builtins.ts` 的 26 个**，并实现 opencode 的条件启用语义（`FormatterEnable`：findUp 配置文件 / `package.json` 依赖 / `--help` 探测 / `Any` 组合）与 per-entry `environment`（`BUN_BE_BUN=1`）。opencode 用 Effect + npm.which + findUp 实现，jita 用纯本地文件/命令探测近似（不引入 JS 运行时 / npm 生态），差异在 docs/15 第 5 节如实说明。

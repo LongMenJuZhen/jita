@@ -93,8 +93,35 @@ impl ReferenceEntry {
     }
 }
 
+/// 格式化器的启用条件（文档 15 阶段 N，对齐 opencode
+/// `core/formatter/builtins.ts` 的 `enabled: Effect<string[] | false>`）。
+/// opencode 用「项目里有没有对应配置/依赖」决定是否启用，避免机器上装了二进制
+/// 就格式化无关项目；jita 用纯本地文件/命令探测实现同一语义。
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatterEnable {
+    /// 可执行文件在 PATH 即启用（opencode `executable()`）
+    Executable,
+    /// findUp 到指定配置文件之一（.clang-format / .ocamlformat / biome.json / ruff.toml…）
+    ConfigFiles(Vec<String>),
+    /// findUp 到指定文件之一且内容含 needle（package.json 含依赖、pyproject.toml 含 [tool.ruff]、composer.json 含 laravel/pint）
+    ConfigContains { files: Vec<String>, needle: String },
+    /// 运行 `bin <args>`，stdout 首行含所有 needles（air 的 "R language" + "formatter"）
+    HelpContains { args: Vec<String>, needles: Vec<String> },
+    /// 运行 `bin <args>` 退出码 0（uv 的 `format --help`）
+    HelpSucceeds { args: Vec<String> },
+    /// 以上任一成立（ruff 组合多种配置探测）
+    Any(Vec<FormatterEnable>),
+}
+
+impl Default for FormatterEnable {
+    fn default() -> Self {
+        FormatterEnable::Executable
+    }
+}
+
 /// 自定义格式化器（对齐 `core/formatter/builtins.ts` 的 `$FILE` 模板）。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Default)]
 pub struct FormatterSpec {
     pub name: String,
     pub extensions: Vec<String>,
@@ -102,6 +129,12 @@ pub struct FormatterSpec {
     pub command: Vec<String>,
     #[serde(default)]
     pub disabled: bool,
+    /// 条件启用（阶段 N）；默认 `Executable`，自定义 formatter 不写即无条件
+    #[serde(default)]
+    pub enable: FormatterEnable,
+    /// 进程环境变量（对齐 opencode 的 `BUN_BE_BUN=1`）
+    #[serde(default)]
+    pub environment: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -590,7 +623,7 @@ command = ["foo", "$FILE"]
                 name: "rustfmt".into(),
                 extensions: vec![".rs".to_owned()],
                 command: vec!["myfmt".into(), "$FILE".into()],
-                disabled: false,
+                ..Default::default()
             }],
         });
         let specs = cfg.formatter_specs();

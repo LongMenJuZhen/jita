@@ -645,7 +645,7 @@ mod tests {
             name: "marker".into(),
             extensions: vec![".fmt".into()],
             command: vec!["sh".into(), marker.display().to_string(), "$FILE".into()],
-            disabled: false,
+            ..Default::default()
         }]);
         let reg = super::super::Registry::all();
         let r = reg
