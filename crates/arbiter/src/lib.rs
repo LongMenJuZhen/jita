@@ -390,6 +390,20 @@ pub mod local {
             })
         }
 
+        /// 退回单机时把 coordinator 的 epoch 导回本地仲裁（取较大值，
+        /// 不允许 epoch 倒退；文档 13 第 7 节）。
+        pub fn set_epoch_at_least(&mut self, session_id: &str, epoch: Epoch) -> Result<()> {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO leases (session_id, holder_node, epoch) VALUES (?1, ?2, 0)",
+                rusqlite::params![session_id, self.node],
+            )?;
+            self.conn.execute(
+                "UPDATE leases SET epoch = ?2 WHERE session_id = ?1 AND epoch < ?2",
+                rusqlite::params![session_id, epoch],
+            )?;
+            Ok(())
+        }
+
         pub fn epoch(&self, session_id: &str) -> Result<Epoch> {
             Ok(self.conn.query_row(
                 "SELECT epoch FROM leases WHERE session_id = ?1",

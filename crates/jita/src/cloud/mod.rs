@@ -3,3 +3,4 @@
 pub mod cli;
 pub mod deploy;
 pub mod http_client;
+pub mod migration;

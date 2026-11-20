@@ -404,17 +404,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             refresh_cloud()
         }
         Message::CloudDisconnect => {
-            // 阶段 7 会把 coordinator epoch 导回本地仲裁；这里先断开配置
-            let path = jita_core::config::coordinator_config_path();
-            if path.exists() {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => state.cloud.note = "已退回单机（本地仲裁）".into(),
-                    Err(e) => state.cloud.note = format!("断开失败：{e}"),
-                }
-            } else {
-                state.cloud.note = "当前本来就是单机".into();
-            }
-            refresh_cloud()
+            // 走 jita cloud disconnect：先把 coordinator epoch 导回本地仲裁
+            // （取较大值），再删配置；不可达时会拒绝，避免 epoch 倒退。
+            state.cloud.note = "正在退回单机（先导回 epoch）…".into();
+            state.cloud.busy = true;
+            disconnect_task()
         }
         Message::CloudActionDone(text) => {
             state.cloud.note = text.trim().to_owned();
@@ -453,6 +447,28 @@ fn deploy_task(token: String) -> Task<Message> {
                 let out = std::process::Command::new(exe)
                     .args(["cloud", "deploy"])
                     .env("JITA_CF_API_TOKEN", &token)
+                    .output()?;
+                Ok(format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ))
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+            .unwrap_or_else(|e| e.to_string())
+        },
+        Message::CloudActionDone,
+    )
+}
+
+fn disconnect_task() -> Task<Message> {
+    Task::perform(
+        async {
+            tokio::task::spawn_blocking(|| -> anyhow::Result<String> {
+                let exe = std::env::current_exe()?;
+                let out = std::process::Command::new(exe)
+                    .args(["cloud", "disconnect"])
                     .output()?;
                 Ok(format!(
                     "{}{}",

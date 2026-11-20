@@ -68,6 +68,12 @@ pub enum CloudCommand {
     },
     /// 查看当前接入状态（单机 / 多机、健康检查、名册）
     Status,
+    /// 退回单机：把 coordinator epoch 导回本地仲裁后删除配置
+    Disconnect {
+        /// coordinator 不可达时也强制断开（明确接受 epoch 可能倒退）
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
     /// 销毁 coordinator（不可撤销，需 --yes）
     Destroy {
         #[arg(long)]

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use jita_core::coordinator::CoordinatorClient;
 use jita_protocol::coordinator::{
     AUTH_HEADER, HealthReply, PoolNodesReply, RenewReply, RenewRequest, ReportRequest,
-    SessionAction, session_path, sign_auth,
+    SessionAction, StatusReply, session_path, sign_auth,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -142,6 +142,27 @@ impl CoordinatorClient for HttpCoordinatorClient {
 
     fn pool_nodes(&self) -> Result<PoolNodesReply> {
         self.get_public("/pool/nodes")
+    }
+}
+
+impl HttpCoordinatorClient {
+    /// 带签名查询会话状态（退回单机时用它读 coordinator 的 epoch）。
+    pub fn status_signed(&self, session_id: &str) -> Result<StatusReply> {
+        let path = session_path(session_id, SessionAction::Status);
+        let header = self.auth_header("GET", &path)?;
+        let mut resp = agent()
+            .get(&self.url(&path))
+            .header(AUTH_HEADER, &header)
+            .call()
+            .with_context(|| format!("GET {path}"))?;
+        if !resp.status().is_success() {
+            anyhow::bail!(
+                "{} {}",
+                resp.status().as_u16(),
+                resp.body_mut().read_to_string().unwrap_or_default()
+            );
+        }
+        Ok(resp.body_mut().read_json::<StatusReply>()?)
     }
 }
 

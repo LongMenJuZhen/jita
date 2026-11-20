@@ -27,6 +27,10 @@ pub fn run(command: CloudCommand) -> Result<()> {
             node_name,
         } => deploy(token, account_id, worker_name, bundle, setup_token, api_base, node_name),
         CloudCommand::Status => status(),
+        CloudCommand::Disconnect { force } => {
+            println!("{}", crate::cloud::migration::disconnect_command(force)?);
+            Ok(())
+        }
         CloudCommand::Destroy {
             token,
             account_id,
@@ -105,6 +109,11 @@ fn load_identity(node: &str) -> Result<NodeIdentity> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(id)
+}
+
+/// 供 migration 复用：取本机节点身份的 ed25519 私钥（用于签名请求）。
+pub fn load_identity_public(node: &str) -> Result<[u8; 32]> {
+    Ok(load_identity(node)?.ed25519_secret_bytes())
 }
 
 fn random_setup_token() -> String {
