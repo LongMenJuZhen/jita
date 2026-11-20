@@ -208,12 +208,16 @@ fn deploy(
 }
 
 fn status() -> Result<()> {
+    println!("{}", status_json()?);
+    Ok(())
+}
+
+/// 供「多机」页复用（GUI 只读这个 JSON，不自己造状态）。
+pub fn status_json() -> Result<serde_json::Value> {
     let Some(settings) = config::effective_coordinator() else {
-        println!(
-            "{}",
-            json!({"mode": "single", "coordinator": null, "note": "单机已完整可用，多机才需要 Cloudflare"})
+        return Ok(
+            json!({"mode": "single", "coordinator": null, "note": "单机已完整可用，多机才需要 Cloudflare"}),
         );
-        return Ok(());
     };
     let identity = load_identity(&settings.node_name)?;
     let http = HttpCoordinatorClient::new(
@@ -223,19 +227,15 @@ fn status() -> Result<()> {
     );
     let health = http.health()?;
     let nodes = http.pool_nodes()?;
-    println!(
-        "{}",
-        json!({
-            "mode": "multi",
-            "url": settings.url,
-            "pool_id": settings.pool_id,
-            "node": settings.node_name,
-            "health": health,
-            "nodes": nodes.nodes,
-            "setup_done": nodes.setup_done,
-        })
-    );
-    Ok(())
+    Ok(json!({
+        "mode": "multi",
+        "url": settings.url,
+        "pool_id": settings.pool_id,
+        "node": settings.node_name,
+        "health": health,
+        "nodes": nodes.nodes,
+        "setup_done": nodes.setup_done,
+    }))
 }
 
 fn destroy(

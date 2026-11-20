@@ -31,6 +31,10 @@ pub fn view(state: &State) -> Element<'_, Message> {
             let card = settings_card(state);
             overlay(base, card)
         }
+        Overlay::MultiNode => {
+            let card = multi_node_card(state);
+            overlay(base, card)
+        }
     }
 }
 
@@ -75,6 +79,28 @@ fn status_band(state: &State) -> Element<'_, Message> {
     band_row = band_row.push(
         button(text("去配置").size(fs::META))
             .on_press(Message::OpenSettings)
+            .style(ghost_button)
+            .padding([sp::S1, sp::S2]),
+    );
+    // 顶栏芯片（文档 09/13）：连不上 coordinator 时琥珀提示，单机不显示
+    if state.cloud.snapshot.mode == "multi" {
+        band_row = band_row.push(
+            text(if state.cloud.snapshot.healthy {
+                "coordinator 已连接"
+            } else {
+                "coordinator 不可达 · 不能替补，外部操作暂停"
+            })
+            .size(fs::META)
+            .color(if state.cloud.snapshot.healthy {
+                c::TEXT_2
+            } else {
+                c::WARN
+            }),
+        );
+    }
+    band_row = band_row.push(
+        button(text("多机 ⌘⇧M").size(fs::META))
+            .on_press(Message::OpenMultiNode)
             .style(ghost_button)
             .padding([sp::S1, sp::S2]),
     );
@@ -550,4 +576,149 @@ fn settings_card(state: &State) -> Element<'_, Message> {
     ]
     .spacing(sp::S1);
     overlay_card("凭据 · 模型提供方", content.into())
+}
+
+/// 「多机」页（文档 13 第 8 节）：单机说明 + 部署 / 加入；已连接时显示状态与操作。
+fn multi_node_card(state: &State) -> Element<'_, Message> {
+    let cloud = &state.cloud;
+    let snap = &cloud.snapshot;
+    let mut col = column![].spacing(sp::S3);
+
+    if snap.mode != "multi" {
+        // 未配置（单机）
+        col = col.push(
+            text("单机已完整可用，多机才需要 Cloudflare")
+                .size(fs::BODY)
+                .color(c::TEXT_1),
+        );
+        col = col.push(
+            text("部署 coordinator 后，节点掉线时热备会在约 30 秒内从最近检查点接管。")
+                .size(fs::META)
+                .color(c::TEXT_2),
+        );
+        col = col.push(Space::new().height(sp::S2));
+        col = col.push(field(
+            "Cloudflare API Token",
+            &cloud.token,
+            "只在本次部署使用，不会保存",
+            Message::CloudToken,
+            !cloud.show_token,
+            None,
+        ));
+        col = col.push(
+            row![
+                button(text(if cloud.show_token { "隐藏" } else { "显示" }).size(fs::META))
+                    .on_press(Message::CloudToggleToken)
+                    .style(ghost_button),
+                Space::new().width(Length::Fill),
+                button(text("部署到我的 Cloudflare").size(fs::SMALL))
+                    .on_press_maybe(if cloud.busy {
+                        None
+                    } else {
+                        Some(Message::CloudDeploy)
+                    })
+                    .style(primary_button)
+                    .padding([sp::S2, sp::S4]),
+            ]
+            .align_y(Alignment::Center),
+        );
+        col = col.push(
+            text("所需权限：Workers 脚本编辑 + 读取账号信息；Token 不会被保存")
+                .size(fs::META)
+                .color(c::TEXT_3),
+        );
+        col = col.push(Space::new().height(sp::S3));
+        col = col.push(text("已有 coordinator？").size(fs::SMALL).color(c::TEXT_2));
+        col = col.push(field(
+            "地址",
+            &cloud.join_url,
+            "https://jita-coordinator.<子域>.workers.dev",
+            Message::CloudJoinUrl,
+            false,
+            None,
+        ));
+        col = col.push(
+            row![
+                Space::new().width(Length::Fill),
+                button(text("加入已有的池").size(fs::SMALL))
+                    .on_press(Message::CloudJoin)
+                    .style(outline_button)
+                    .padding([sp::S2, sp::S4]),
+            ]
+            .align_y(Alignment::Center),
+        );
+        col = col.push(
+            text("加入后需老节点在客户端核对配对码并批准")
+                .size(fs::META)
+                .color(c::TEXT_3),
+        );
+    } else {
+        // 已连接 / 异常
+        if !snap.healthy {
+            col = col.push(
+                container(
+                    text("coordinator 不可达 · 不能替补，外部操作暂停")
+                        .size(fs::SMALL)
+                        .color(c::WARN),
+                )
+                .padding([sp::S2, sp::S3])
+                .style(approval_style),
+            );
+        }
+        for (label, value) in [
+            ("地址", snap.url.as_str()),
+            ("池", snap.pool_id.as_str()),
+            ("本机节点", snap.node.as_str()),
+            ("仲裁者", "Cloudflare"),
+        ] {
+            col = col.push(
+                row![
+                    text(label).size(fs::META).color(c::TEXT_3),
+                    Space::new().width(Length::Fill),
+                    text(value).size(fs::SMALL).color(c::TEXT_1),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        col = col.push(Space::new().height(sp::S2));
+        col = col.push(
+            text(format!("名册 {} 台节点", snap.nodes.len()))
+                .size(fs::SMALL)
+                .color(c::TEXT_2),
+        );
+        for n in &snap.nodes {
+            col = col.push(
+                row![
+                    text("●").size(fs::META).color(c::OK),
+                    text(n).size(fs::SMALL).color(c::TEXT_1),
+                ]
+                .spacing(sp::S2),
+            );
+        }
+        col = col.push(Space::new().height(sp::S3));
+        col = col.push(
+            row![
+                button(text("测试连接").size(fs::SMALL))
+                    .on_press(Message::CloudTest)
+                    .style(outline_button)
+                    .padding([sp::S2, sp::S3]),
+                Space::new().width(Length::Fill),
+                button(text("断开（退回单机）").size(fs::SMALL))
+                    .on_press(Message::CloudDisconnect)
+                    .style(danger_button)
+                    .padding([sp::S2, sp::S3]),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+
+    if !cloud.note.is_empty() {
+        col = col.push(
+            text(&cloud.note).size(fs::META).color(c::TEXT_2),
+        );
+    }
+    if cloud.busy {
+        col = col.push(text("处理中…").size(fs::META).color(c::ACCENT));
+    }
+    overlay_card("多机 · coordinator", col.into())
 }

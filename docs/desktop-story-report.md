@@ -49,6 +49,16 @@ cargo build -p jita --no-default-features # 无头构建，cargo tree 无 iced/w
 界面单元测试（`gui/ui.rs` 的 `run_ui` 布局测试、旧 `tests/window.rs`）已按用户决定删除；
 **核心正确性门槛保留**——它们是 docs/02 的正确性核心，不是界面测试。
 
+## 多机页真窗口验收（文档 13 阶段 6）
+
+kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多机 · coordinator」。
+
+| 步骤 | 操作 | 结果 | 截图 |
+| --- | --- | --- | --- |
+| 单机态 | `keyboard_key ctrl+shift+m` | 「单机已完整可用，多机才需要 Cloudflare」、Token 掩码输入、部署按钮、加入已有池地址输入 | `09-multi-node-single.png` |
+| 加入 | 起本地模拟 coordinator（:18787）→ 地址框输入 → 点「加入已有的池」 | `coordinator.toml` 0600 落盘；`jita cloud status` 返回 multi + healthy；顶栏芯片「coordinator 已连接」；页面切到地址/池/节点/仲裁者 + 名册 + 测试连接/断开 | `10-multi-node-connected.png` |
+| 退回 | 点「断开（退回单机）」 | 配置文件删除；`cloud status` 回到 single；页面回单机态 | `11-multi-node-disconnect.png` |
+
 ## 未覆盖（后续）
 
 - S4 外部操作批准 / 拒绝：脚本模式不产生外部步骤，UI 的琥珀卡片与 `A`/`R` 位置已留，需要含外部步骤的脚本。

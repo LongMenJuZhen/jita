@@ -2,9 +2,12 @@
 //! 界面不持有 agent 状态，只投影节点日志；没有界面单元测试（按用户决定）。
 
 use iced::{Task, keyboard};
-use jita_core::config::{SettingsState, load as load_config, save as save_config};
+use jita_core::config::{
+    CoordinatorSettings, SettingsState, load as load_config, save as save_config,
+};
 use jita_protocol::ProviderSettings;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::gui::node::{NodeHandle, TimelineRow};
 use crate::link::SessionSummary;
@@ -15,6 +18,50 @@ pub enum Overlay {
     None,
     NewSession,
     Settings,
+    MultiNode,
+}
+
+/// `jita cloud status` 的投影（界面只读这个，不自己造状态）。
+#[derive(Clone, Debug, Default)]
+pub struct CloudSnapshot {
+    pub mode: String,
+    pub url: String,
+    pub pool_id: String,
+    pub node: String,
+    pub healthy: bool,
+    pub nodes: Vec<String>,
+    pub note: String,
+}
+
+impl CloudSnapshot {
+    pub fn from_value(v: &serde_json::Value) -> Self {
+        Self {
+            mode: v["mode"].as_str().unwrap_or("single").to_owned(),
+            url: v["url"].as_str().unwrap_or_default().to_owned(),
+            pool_id: v["pool_id"].as_str().unwrap_or_default().to_owned(),
+            node: v["node"].as_str().unwrap_or_default().to_owned(),
+            healthy: v["health"]["ok"].as_bool().unwrap_or(false),
+            nodes: v["nodes"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .filter_map(|n| n["name"].as_str().map(str::to_owned))
+                .collect(),
+            note: v["note"].as_str().unwrap_or_default().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CloudUi {
+    pub snapshot: CloudSnapshot,
+    /// API Token 只在内存，用完即清，不落盘不进日志
+    pub token: String,
+    pub show_token: bool,
+    pub join_url: String,
+    pub note: String,
+    pub busy: bool,
+    pub last_poll: Option<Instant>,
 }
 
 pub struct State {
@@ -31,6 +78,8 @@ pub struct State {
     pub inspector_open: bool,
     pub config_path: PathBuf,
     pub config_source: String,
+    /// 「多机」页状态（文档 13 第 8 节）
+    pub cloud: CloudUi,
     /// 命令面板式的提示（composer 里输入 / 时）
     pub slash_hint: bool,
 }
@@ -62,6 +111,7 @@ impl State {
             inspector_open: false,
             config_path,
             config_source,
+            cloud: CloudUi::default(),
             slash_hint: false,
         }
     }
@@ -133,6 +183,17 @@ pub enum Message {
     SettingsSave,
     SettingsReload,
     SettingsTest,
+    // 「多机」页（文档 13 第 8 节）
+    OpenMultiNode,
+    CloudToken(String),
+    CloudToggleToken,
+    CloudJoinUrl(String),
+    CloudRefresh(CloudSnapshot),
+    CloudDeploy,
+    CloudJoin,
+    CloudTest,
+    CloudDisconnect,
+    CloudActionDone(String),
     Approve,
     Reject,
     Noop,
@@ -150,6 +211,18 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 // 会话状态由日志决定，无需额外写状态
             }
             let _ = (before, sessions_before);
+            // 多机页打开时每 5 秒刷新一次 coordinator 状态（不每 200ms 打一次）
+            if state.overlay == Overlay::MultiNode
+                && !state.cloud.busy
+                && state
+                    .cloud
+                    .last_poll
+                    .map(|t| t.elapsed().as_secs() >= 5)
+                    .unwrap_or(true)
+            {
+                state.cloud.last_poll = Some(Instant::now());
+                return refresh_cloud();
+            }
             Task::none()
         }
         Message::Event(event) => handle_event(state, event),
@@ -268,6 +341,87 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.settings.test_connection();
             Task::none()
         }
+        Message::OpenMultiNode => {
+            state.overlay = Overlay::MultiNode;
+            state.cloud.note.clear();
+            state.cloud.last_poll = Some(Instant::now());
+            refresh_cloud()
+        }
+        Message::CloudToken(text) => {
+            state.cloud.token = text;
+            Task::none()
+        }
+        Message::CloudToggleToken => {
+            state.cloud.show_token = !state.cloud.show_token;
+            Task::none()
+        }
+        Message::CloudJoinUrl(text) => {
+            state.cloud.join_url = text;
+            Task::none()
+        }
+        Message::CloudRefresh(snapshot) => {
+            state.cloud.snapshot = snapshot;
+            state.cloud.busy = false;
+            state.cloud.last_poll = Some(Instant::now());
+            Task::none()
+        }
+        Message::CloudDeploy => {
+            if state.cloud.token.trim().is_empty() {
+                state.cloud.note = "先粘贴 Cloudflare API Token（不会保存）".into();
+                return Task::none();
+            }
+            state.cloud.busy = true;
+            state.cloud.note = "正在部署：上传脚本 → 写入 SETUP_TOKEN → 启用子域…".into();
+            deploy_task(state.cloud.token.clone())
+        }
+        Message::CloudJoin => {
+            let url = state.cloud.join_url.trim().to_owned();
+            if url.is_empty() {
+                state.cloud.note = "填已有 coordinator 的地址".into();
+                return Task::none();
+            }
+            let settings = CoordinatorSettings {
+                url,
+                pool_id: String::new(),
+                node_name: if state.cloud.snapshot.node.is_empty() {
+                    "local".into()
+                } else {
+                    state.cloud.snapshot.node.clone()
+                },
+            };
+            match jita_core::config::save_coordinator(
+                &jita_core::config::coordinator_config_path(),
+                &settings,
+            ) {
+                Ok(()) => state.cloud.note = "已保存地址；用 jita cloud status 确认接入，配对码需在老节点批准".into(),
+                Err(e) => state.cloud.note = format!("保存失败：{e}"),
+            }
+            refresh_cloud()
+        }
+        Message::CloudTest => {
+            state.cloud.note = "正在测试连接…".into();
+            state.cloud.busy = true;
+            refresh_cloud()
+        }
+        Message::CloudDisconnect => {
+            // 阶段 7 会把 coordinator epoch 导回本地仲裁；这里先断开配置
+            let path = jita_core::config::coordinator_config_path();
+            if path.exists() {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => state.cloud.note = "已退回单机（本地仲裁）".into(),
+                    Err(e) => state.cloud.note = format!("断开失败：{e}"),
+                }
+            } else {
+                state.cloud.note = "当前本来就是单机".into();
+            }
+            refresh_cloud()
+        }
+        Message::CloudActionDone(text) => {
+            state.cloud.note = text.trim().to_owned();
+            state.cloud.token.clear(); // Token 用完即清
+            state.cloud.busy = false;
+            refresh_cloud()
+        }
         Message::Approve | Message::Reject => {
             // 外部操作卡片：脚本模式不产生外部步骤，保留快捷键位置（后续接入）
             state.notice = Some("当前没有待批准的外部操作".into());
@@ -275,6 +429,43 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::Noop => Task::none(),
     }
+}
+
+/// 走子进程跑 `jita cloud status`，复用同一份部署/状态代码且不阻塞渲染线程。
+fn refresh_cloud() -> Task<Message> {
+    Task::perform(
+        async {
+            tokio::task::spawn_blocking(crate::cloud::cli::status_json)
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+                .unwrap_or_else(|e| serde_json::json!({"mode": "error", "note": e.to_string()}))
+        },
+        |v| Message::CloudRefresh(CloudSnapshot::from_value(&v)),
+    )
+}
+
+/// 「部署」按钮：Token 通过环境变量传给子进程，**不出现在命令行参数里**。
+fn deploy_task(token: String) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+                let exe = std::env::current_exe()?;
+                let out = std::process::Command::new(exe)
+                    .args(["cloud", "deploy"])
+                    .env("JITA_CF_API_TOKEN", &token)
+                    .output()?;
+                Ok(format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ))
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+            .unwrap_or_else(|e| e.to_string())
+        },
+        Message::CloudActionDone,
+    )
 }
 
 fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
@@ -305,6 +496,9 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
             Overlay::Settings
         };
         return Task::none();
+    }
+    if cmd && shift && char_is(&key, 'm') {
+        return update(state, Message::OpenMultiNode);
     }
     if cmd && char_is(&key, 'n') {
         return update(state, Message::OpenNewSession);
