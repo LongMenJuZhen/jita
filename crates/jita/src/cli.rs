@@ -38,6 +38,49 @@ pub enum Command {
         #[command(subcommand)]
         command: DevCommand,
     },
+    /// 多机：部署 / 查看 / 销毁 Cloudflare coordinator（文档 13）
+    Cloud {
+        #[command(subcommand)]
+        command: CloudCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CloudCommand {
+    /// 部署到我的 Cloudflare（API Token 只在内存，不落盘）
+    Deploy {
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        account_id: Option<String>,
+        #[arg(long)]
+        worker_name: Option<String>,
+        /// worker-build 产物目录（shim.mjs + coordinator.wasm）
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        #[arg(long)]
+        setup_token: Option<String>,
+        /// 本地模拟 Cloudflare API 时用（默认 api.cloudflare.com）
+        #[arg(long)]
+        api_base: Option<String>,
+        #[arg(long)]
+        node_name: Option<String>,
+    },
+    /// 查看当前接入状态（单机 / 多机、健康检查、名册）
+    Status,
+    /// 销毁 coordinator（不可撤销，需 --yes）
+    Destroy {
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        account_id: Option<String>,
+        #[arg(long)]
+        worker_name: Option<String>,
+        #[arg(long)]
+        api_base: Option<String>,
+        #[arg(long, default_value_t = false)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]

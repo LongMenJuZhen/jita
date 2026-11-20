@@ -28,6 +28,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Dev { command: dev }) => jita::dev::run(dev),
+        Some(Command::Cloud { command }) => jita::cloud::cli::run(command),
         None => run_gui(cli),
     }
 }

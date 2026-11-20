@@ -53,6 +53,29 @@ pub struct NodeIdentity {
 }
 
 impl NodeIdentity {
+    /// 从持久化的两把私钥重建（文档 13 阶段 5：节点身份只存本机）。
+    pub fn from_secret_bytes(name: &str, ed25519: [u8; 32], x25519: [u8; 32]) -> Self {
+        let signing = SigningKey::from_bytes(&ed25519);
+        let x25519_secret = StaticSecret::from(x25519);
+        let x25519_public = PublicKey::from(&x25519_secret).to_bytes();
+        let ed25519_public = signing.verifying_key().to_bytes();
+        Self {
+            name: name.to_owned(),
+            signing,
+            x25519_secret,
+            x25519_public,
+            ed25519_public,
+        }
+    }
+
+    pub fn ed25519_secret_bytes(&self) -> [u8; 32] {
+        self.signing.to_bytes()
+    }
+
+    pub fn x25519_secret_bytes(&self) -> [u8; 32] {
+        self.x25519_secret.to_bytes()
+    }
+
     pub fn generate(name: &str) -> Self {
         let signing = SigningKey::generate(&mut OsRng);
         let x25519_secret = StaticSecret::random_from_rng(OsRng);

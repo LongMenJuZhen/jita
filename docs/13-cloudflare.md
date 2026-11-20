@@ -165,3 +165,6 @@ node_name = "pc"         # 本机在池里的名字
 8. **PoolDO 业务逻辑可测**：`CoordinatorPool`（引导/配对/吊销/nonce 去重）做成 `jita-arbiter` 的纯结构，worker 的 `PoolDo` 只做持久化与分派，本地 sim 复用同一份逻辑，测试在 native 跑。
 9. **bootstrap holder 死锁**：DO 首次初始化把 holder 写死 `bootstrap`，而 `renew` 要求 holder 匹配，导致第一个 driver 永远续约失败（阶段 4 端到端测试发现）。新增 `LeaseArbiter::claim`，首个 driver 接管后走正常 renew，worker 与 sim 共用。
 10. **ureq 3 的 4xx**：默认把 401/403 当传输错误，节点侧与测试统一用 `http_status_as_error(false)` 的 agent，才能把「被拒」和「不可达」区分开。
+11. **节点身份持久化**：原设计说「沿用节点已有的 ed25519 身份」但没说怎么存。实现落 `~/.config/jita/node.key`（0600，64 字节 = ed25519 + x25519 私钥），`NodeIdentity` 加 `from_secret_bytes`/`*_secret_bytes`；部署后用这把公钥调 `/pool/init` 登记首个节点，签名验签才对得上。
+12. **worker 包嵌入**：发布流程（CI 产出 WASM 并 `include_bytes!`）尚未接；开发环境 `jita cloud deploy` 用 `--bundle <目录>` 指向 worker-build 产物，没有时明确打印跳过原因，不假装部署成功。
+13. **真实账号**：用户未提供 Cloudflare 账号/Token，部署用本地模拟 Cloudflare API 端到端验证请求格式（端点、Authorization、multipart metadata、secret、子域）；真实冒烟仅在 `JITA_CF_TEST_TOKEN` 时运行。
