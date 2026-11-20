@@ -2,7 +2,7 @@
 //! automation、opencode、mcp-resource、mcp-events
 //! （对齐 opencode `tool/plugin/{todo,question,subagent,skill,session-search,artifact,automation,opencode,mcp-*}*`）。
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 use super::{

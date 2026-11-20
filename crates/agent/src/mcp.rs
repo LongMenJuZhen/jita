@@ -2,7 +2,7 @@
 //! 配置从 `~/.config/jita/mcp.json` 或项目 `.jita/mcp.json` 读取；
 //! 工具/资源声明由 `mcp-resource` / `mcp-events` 工具消费。
 
-use anyhow::Result;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
