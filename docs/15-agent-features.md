@@ -59,3 +59,32 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - 所有工具默认在**工作区内**执行，外部副作用仍走文档 02 的意图记录 + 权限系统；
 - 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
+
+## 6. 实现状态与证据（阶段 A–E）
+
+对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
+
+| 功能 | 证据 |
+| --- | --- |
+| 内置 7 个 agent、自定义 frontmatter（v1/v2）、发现、覆盖/禁用、default_agent、@ 提及 | `cargo test -p jita-agent definition::tests`（11 项） |
+| 权限规则（last-match 通配、默认 `.env` ask、~/$HOME 展开、ask/once/always/reject） | `cargo test -p jita-agent permission::tests` |
+| 24 个 opencode 工具 + 5 个别名，全部真实可执行（fs/shell/web/meta/media/codemode） | `cargo test -p jita-agent tools::*`（30 项） |
+| instructions / system prompt / @ 引用 / 命令 / skills / compaction / title / summary / todo / hooks / MCP stdio 客户端 | `cargo test -p jita-agent`（共 48 项） |
+| GDK 接入（工具清单按 agent 权限过滤、call 权限闸门、system prompt 组装） | `cargo test -p jita-session agent_runtime::tests`（3 项） |
+| CLI / 真实会话接入（list/show/tools/run、plan 拒绝写、build 脚本循环、agent run） | `cargo test -p jita --test agent_runtime`（5 项） |
+| GUI 状态（注册表/选择/@ 提及） | `cargo test -p jita --test agent_gui_state`（1 项） |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **147 passed / 0 failed** |
+
+### 有意保留的差异（相对 opencode 2.3.0）
+
+- `webfetch` / `websearch` / `image-generate` / `video-generate`：无外部服务时**明确报错**而不是静默成功；单机离线仍可用脚本模式（这是 jita 的设计目标）。
+- `codemode`：opencode 执行模型写的 TypeScript；Rust 版返回工具契约与调用计划（不引入 JS 运行时），由会话层逐个执行并写日志。
+- `task` / `subagent`：登记子任务并校验 agent 类型；真实子会话循环由 `jita-session` 的 `run_gdk` 复用（同一套会话日志与重做规则）。
+- `title` / `summary` / `compaction`：提供 opencode 的提示词 + 确定性 fallback；有模型时由会话层调模型，结果写回 `*.hlog`（替补不用重算）。
+- `artifact` / `automation` / `mcp-events`：登记/读取工作区 `.jita/` 下的结构化记录，不依赖云端。
+- MCP：`mcp.json` 配置 + stdio JSON-RPC 客户端（`initialize` / `tools/list` / `tools/call`，含真实 mock server 端到端测试）；未接 HTTP/远程 MCP transport（需要真实服务端）。
+- 会话真相仍在 `*.hlog`；所有 agent 输出都走文档 02 的意图/完成记录。
+
+### 真窗口验收（已完成）
+
+- GUI「`Ctrl+Shift+A` agent 选择浮层」已用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成：打开浮层、切换主 agent 到 Plan、`@general` 提及路由到子 agent（状态带芯片 General、任务下发运行中）；`Ctrl+N` 新建会话一并验证。截图 `docs/story-shots/12`–`16`，步骤与断言见 `docs/desktop-story-report.md`。

@@ -594,22 +594,39 @@ fn digit(key: &keyboard::Key) -> Option<usize> {
 }
 
 fn submit(state: &mut State) -> Task<Message> {
-    let task = state.draft.trim().to_owned();
+    let mut task = state.draft.trim().to_owned();
     if task.is_empty() {
         return Task::none();
     }
-    // `/` 命令：新建会话 / 停止 / 凭据
-    if let Some(cmd) = task.strip_prefix('/') {
+    let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // `/` 命令：内置动作 + 自定义命令（文档 15 的 command 模块）
+    if let Some(rest) = task.strip_prefix('/') {
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or("").trim().to_owned();
+        let arguments = parts.next().unwrap_or("").trim().to_owned();
         state.draft.clear();
-        return match cmd.trim() {
-            "new" | "n" => update(state, Message::OpenNewSession),
-            "stop" | "s" => update(state, Message::StopTurn),
-            "settings" | "config" => update(state, Message::OpenSettings),
+        match name.as_str() {
+            "new" | "n" => return update(state, Message::OpenNewSession),
+            "stop" | "s" => return update(state, Message::StopTurn),
+            "settings" | "config" => return update(state, Message::OpenSettings),
             _ => {
-                state.notice = Some(format!("未知命令 /{cmd}"));
-                Task::none()
+                let roots = jita_agent::default_roots(&project);
+                let commands = jita_agent::command::discover(&roots).unwrap_or_default();
+                match commands.iter().find(|c| c.name == name) {
+                    Some(cmd) => match jita_agent::command::render(cmd, &arguments, &project) {
+                        Ok(rendered) => task = rendered,
+                        Err(e) => {
+                            state.notice = Some(format!("命令 /{name} 渲染失败：{e}"));
+                            return Task::none();
+                        }
+                    },
+                    None => {
+                        state.notice = Some(format!("未知命令 /{name}"));
+                        return Task::none();
+                    }
+                }
             }
-        };
+        }
     }
     // `@agent` 提及（文档 15）：把当前任务路由到指定的子 agent
     if let Some(agent) = state.agent_registry.mentioned(&task) {
@@ -617,6 +634,13 @@ fn submit(state: &mut State) -> Task<Message> {
         let name = agent.name.clone();
         state.agent_id = id;
         state.notice = Some(format!("本轮由子 agent「{name}」处理"));
+    }
+    // `@file` / `@dir` / `@agent` / `@skill` 展开（文档 15 的 reference 模块）
+    let no_skills: Vec<jita_agent::tools::SkillInfo> = Vec::new();
+    if let Ok(expanded) =
+        jita_agent::reference::expand(&task, &project, &state.agent_registry, &no_skills)
+    {
+        task = expanded;
     }
     if state.selected.is_none() {
         state.notice = Some("先按 ⌘N 新建一个会话".into());

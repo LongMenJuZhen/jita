@@ -3,7 +3,7 @@
 //! - `cli`：clap 定义（`--help` 只面向用户：`daemon` / `status` / `dev`）。
 //! - `dev`：开发与验收子命令（script-run / agent-run / replay / …）。
 //! - `link`：客户端与节点的控制面协议（指令收件箱、iroh 直连）。
-//! - `gui`：egui + wgpu 窗口（feature `gui`，`--no-default-features` 构建无头版）。
+//! - `gui`：iced 0.14 窗口（feature `gui`，`--no-default-features` 构建无头版）。
 
 pub mod agent_cli;
 pub mod cli;

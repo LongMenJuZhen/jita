@@ -22,6 +22,17 @@ fn load(project: &Path) -> AgentRegistry {
     reg
 }
 
+/// 从会话日志读出消息文本（供 title / summary / compaction 使用）。
+fn log_messages(dir: &std::path::Path, session: &str) -> Result<Vec<String>> {
+    let path = jita_core::log_path(dir, session);
+    let rp = jita_core::session_log::replay(&path)?;
+    Ok(rp
+        .records
+        .iter()
+        .map(|r| r.payload.to_string())
+        .collect())
+}
+
 fn describe(reg: &AgentRegistry, id: &str) -> Result<serde_json::Value> {
     let agent: &AgentInfo = reg
         .get(id)
@@ -88,6 +99,47 @@ pub fn run(command: AgentCommand) -> Result<()> {
                 None => tools.names(),
             };
             println!("{}", json!({ "count": names.len(), "tools": names }));
+            Ok(())
+        }
+        AgentCommand::Title { session, dir } => {
+            let messages = log_messages(&dir, &session)?;
+            let first = messages.first().map(String::as_str).unwrap_or("");
+            println!(
+                "{}",
+                json!({
+                    "session": session,
+                    "title": jita_agent::session::title_from(first),
+                    "prompt": jita_agent::session::title_prompt(first),
+                })
+            );
+            Ok(())
+        }
+        AgentCommand::Summary { session, dir } => {
+            let messages = log_messages(&dir, &session)?;
+            println!(
+                "{}",
+                json!({
+                    "session": session,
+                    "summary": jita_agent::session::summary_from(&messages),
+                    "prompt": jita_agent::session::summary_prompt(&messages),
+                })
+            );
+            Ok(())
+        }
+        AgentCommand::Compact {
+            session,
+            dir,
+            max_chars,
+        } => {
+            let messages = log_messages(&dir, &session)?;
+            println!(
+                "{}",
+                json!({
+                    "session": session,
+                    "compaction": jita_agent::session::compact(&messages, max_chars),
+                    "prompt": jita_agent::session::compaction_prompt(&messages),
+                })
+            );
             Ok(())
         }
         AgentCommand::Run {

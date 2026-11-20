@@ -113,7 +113,7 @@ State ──view──> Element<Message>
 2. kwin-mcp 截图首帧 → 断言有无演示数据、状态带文字（截图给人看，不做像素对比）。
 3. `keyboard_key ctrl+n` → `keyboard_type_unicode` 输入中文标题 → 回车 → 输入任务 → 回车。
 4. 轮询 `jita status` 与工作区文件，断言会话日志、`a.txt`、`seq` 增长。
-5. 每个关键步骤留一张截图到 `target/story-shots/`，进程正常退出。
+5. 每个关键步骤留一张截图到 `docs/story-shots/`，进程正常退出。
 6. 环境缺失（无 kwin-mcp / 无桌面）时明确打印跳过原因，不悄悄算通过。
 
 S1–S3、S5–S7 由这条脚本覆盖；S4（外部操作批准）与多机故事（S11）需要脚本里含外部步骤与多节点环境，列在后续。

@@ -32,7 +32,7 @@
 
 - **验收以 L2 为准**（用户已决定）：故事跑在真实窗口里，操作与用户一致（键盘快捷键为主，必要时坐标点击）。
   L2 看不到控件树，所以**断言一律落在副作用上**：会话目录里的日志、工作目录里的文件、`jita status` 的输出、进程退出码；
-  截图存到 `target/story-shots/`，给人看，不做像素对比。
+  截图存到 `docs/story-shots/`，给人看，不做像素对比。
   界面要做到"键盘能完成全部故事"（docs/09 本来就要求键盘优先），这样脚本不依赖脆弱的坐标。
 - L1 降为可选的快速回归：只有所选界面框架自带无显示器的测试器时才做（见下一条），不为它改动界面结构。
 - L1 如做：把"渲染一帧/处理一条消息"抽成与窗口无关的函数，`AppState` 通过一个 trait（如 `NodeHandle`）
@@ -143,7 +143,7 @@
 0. `spikes/iced-ime/` 与验证结论（第 3.5 节），以及"换 iced / 留 egui"的决定记录。
 1. `crates/jita/tests/stories/`：每个故事一个测试文件或模块，函数名 `story_s01_first_launch` 之类，覆盖 S1–S10（S6 条件跳过，S9 在 L3 下运行）。
 2. 把界面逻辑拆成可被 `egui_kittest` 驱动的形态（见第 2 节），并补齐缺失的功能：至少包括**新建会话**、会话创建到 agent 启动的节点通路、"未配置模型"提示。
-3. `scripts/story-smoke.sh`：起无头 weston，运行 `jita`，用 `ydotool` 完成 S1/S2 的点击，`grim` 截图到 `target/story-shots/`。
+3. `scripts/story-smoke.sh`：起无头 weston，运行 `jita`，用 `ydotool` 完成 S1/S2 的点击，`grim` 截图到 `docs/story-shots/`。
 4. `docs/story-report.md`：执行过程中发现的缺口与修复记录（每条写：故事、卡住的步骤、原因、改了什么）。
 5. `scripts/verify-milestones.sh` 新增 `STORY` 门槛，列出上面的测试命令，纳入 `all`。
 

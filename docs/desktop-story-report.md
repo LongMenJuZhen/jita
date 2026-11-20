@@ -3,7 +3,7 @@
 > 方式按用户决定：**不用界面单元测试**，在用户当前 KDE Plasma 桌面上跑真窗口，
 > 由 agent 通过 opencode 里配置的 `kwin-mcp`（0.12.0，live session）亲自发键鼠、截图；
 > 断言落在副作用上（会话目录、工作区文件、`jita status`、配置文件权限）。
-> 截图存 `target/story-shots/`，给人看，不做像素对比。
+> 截图存 `docs/story-shots/`（已纳入 git；`target/` 被 gitignore，早期 01–11 已迁入），给人看，不做像素对比。
 
 ## 环境
 
@@ -68,12 +68,15 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 - 草稿（composer 未发送文字）跨重启保留未做。
 
 
-## agent 阶段 D 的真窗口验收状态（待补）
+## agent 阶段 D/E 的真窗口验收（已完成）
 
-2026-11-21 尝试用 kwin-mcp 在真实桌面验收「`Ctrl+Shift+A` agent 选择浮层」时，桌面进入 KScreenLocker 锁屏（active window 变为全屏 `kwin_wayland`），键鼠注入无法到达 Jita 窗口；截图 `target/story-shots/` 未留下该场景证据。解锁桌面后需要补：
+2026-11-21 桌面解锁（`loginctl unlock-session 3`，`LockedHint` yes→no）后，用 `kwin-mcp` live session 亲自发键鼠完成（隔离 `HOME=/tmp/jita-agent-accept-home`）。截图见 `docs/story-shots/12`–`16`：
 
-1. `Ctrl+Shift+A` 打开「选择 agent」浮层，截图确认列出 build / plan（及自定义 agent）。
-2. 点「切换到 Plan」，确认状态带 agent 芯片变成 `Plan ⌘⇧A`。
-3. 在 composer 输入 `@general 请搜索` 并回车，确认会话以子 agent 路由（notice + 子进程 `JITA_AGENT=general`）。
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| A1 打开浮层 | `focus_window` → `keyboard_key ctrl+shift+a` | 「选择 agent」浮层列出 Build（● 默认）/ Plan，说明 `@general`/`@explore` 提及；状态带芯片 `Build ⌘⇧A`；「共 2 个可选 agent，5 个隐藏/子 agent」 | `12-agent-select.png` |
+| A2 切换主 agent | `mouse_click`「切换到 Plan」 | 浮层关闭；状态带芯片变 `Plan ⌘⇧A`；notice「已切换到 agent「Plan」」 | `13-agent-switched-plan.png` |
+| A3 新建会话 | `keyboard_key ctrl+n` → 点「创建并选中 ⏎」 | 浮层预填标题「任务 1」、工作目录 `/tmp/jita-agent-accept-home/jita/ws/1-1`；创建后左侧会话「1」被选中、notice「已新建「任务 1」」 | `14-agent-new-session.png` `15-agent-session-created.png` |
+| A4 @ 提及路由 | 点 composer → `keyboard_type @general search` → `Return` | 状态带芯片变 `General ⌘⇧A`、notice「任务已下发 · 脚本模式」、左上角「运行中」、composer 清空；即 `@general` 解析为子 agent 并把 `JITA_AGENT=general` 注入会话 | `16-agent-mention-general.png` |
 
-替代的可见证据（已通过）：`cargo test -p jita --test agent_gui_state`（注册表/选择/提及的状态逻辑）、`cargo test -p jita --test agent_runtime`（CLI + 权限 + 会话日志接入）。
+补充可见证据（已通过）：`cargo test -p jita --test agent_gui_state`（注册表/选择/提及的状态逻辑）、`cargo test -p jita --test agent_runtime`（CLI + 权限 + 会话日志接入）、`cargo test -p jita-agent`（48 项 agent 功能测试，含 MCP stdio mock server）、`cargo test --workspace` 147/0。

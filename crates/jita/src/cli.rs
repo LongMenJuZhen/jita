@@ -74,6 +74,29 @@ pub enum AgentCommand {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// 为会话生成标题（确定性 fallback + title agent 提示词）
+    Title {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 生成 PR 式会话摘要
+    Summary {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 压缩会话上下文（早期消息折叠、最近消息保留）
+    Compact {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 8000)]
+        max_chars: usize,
+    },
 }
 
 #[derive(Subcommand)]
