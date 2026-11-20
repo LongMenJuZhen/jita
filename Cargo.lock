@@ -2185,6 +2185,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "151665d9be52f9bb40fc7966565d39666f2d1e69233571b71b87791c7e0528b3"
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "gloo-timers"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3416,6 +3422,23 @@ dependencies = [
  "tiny_http",
  "tokio",
  "ureq",
+]
+
+[[package]]
+name = "jita-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glob",
+ "jita-core",
+ "jita-protocol",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "toml 0.8.23",
+ "ureq",
+ "walkdir",
 ]
 
 [[package]]

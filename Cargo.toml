@@ -6,6 +6,7 @@ members = [
     "crates/core",
     "crates/svc-session",
     "crates/svc-local-models",
+    "crates/agent",
     "crates/jita",
     "crates/worker",
 ]
@@ -23,6 +24,7 @@ jita-arbiter = { path = "crates/arbiter" }
 jita-core = { path = "crates/core" }
 jita-session = { path = "crates/svc-session" }
 jita-local-models = { path = "crates/svc-local-models" }
+jita-agent = { path = "crates/agent" }
 # 界面框架锁精确版本（文档 13）；tokio 定时器给 `iced::time::every` 提供 backend
 iced = { version = "=0.14.0", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
