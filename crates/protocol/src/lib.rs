@@ -11,6 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod coordinator;
+
 /// 客户端通知（文档 05）：正文只写事件类型，不带会话内容。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationKind {
