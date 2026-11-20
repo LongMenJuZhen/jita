@@ -16,7 +16,11 @@ use jita_protocol::{Epoch, Seq};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const HEARTBEAT_MS: u64 = 5_000;
+/// driver 续约间隔。放慢到 8 秒以节省 Cloudflare 免费额度；
+/// 仍小于 TTL(20s) / 2，允许丢一次续约而不丢租约。
+pub const HEARTBEAT_MS: u64 = 8_000;
+/// 热备上报副本 seq 的最短间隔（只在 seq 变化时上报，不参与租约续期）。
+pub const STANDBY_REPORT_MIN_MS: u64 = 30_000;
 pub const LEASE_TTL_MS: u64 = 20_000;
 pub const DRIVER_ISOLATION_MS: u64 = 15_000;
 pub const DO_RESTART_GRACE_MS: u64 = 5_000;

@@ -1,5 +1,5 @@
 //! GUI（iced 0.14，feature `gui`）：节点 + 可选窗口。
-//! 设计见 `docs/13-frontend.md`；数据与文件 IO 复用 `jita-core`。
+//! 设计见 `docs/14-frontend.md`；数据与文件 IO 复用 `jita-core`。
 
 pub mod app;
 pub mod node;
