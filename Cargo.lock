@@ -3432,6 +3432,7 @@ dependencies = [
  "glob",
  "jita-core",
  "jita-protocol",
+ "regex",
  "rustls",
  "serde",
  "serde_json",

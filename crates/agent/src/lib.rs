@@ -4,7 +4,9 @@
 //! 由 `jita-session` 接入 GDK 的工具 provider 与 system prompt。
 
 pub mod definition;
+pub mod mcp;
 pub mod permission;
+pub mod tools;
 
 pub use definition::{
     AgentInfo, AgentMode, AgentRegistry, builtin_prompt, builtins, default_roots, discover,
