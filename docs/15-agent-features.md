@@ -13,7 +13,7 @@
 | 内置 agent | `build`（默认 primary）、`plan`（只读 primary）、`general`、`explore`（subagent）、`title`/`summary`/`compaction`（hidden） | `jita_agent::definition::builtins()` |
 | 自定义 agent | `{agent,agents,mode,modes}/**/*.md` + frontmatter：`description`、`mode`(subagent/primary/all)、`model`/`variant`、`temperature`、`top_p`、`prompt`/`system`、`tools`、`permission`、`steps`/`maxSteps`、`hidden`、`color`、`disable`/`disabled`、`options`；配置 `default_agent` | `definition::load_markdown` / `discover`（`~/.config/jita/agent/`、项目 `.jita/agent/`、`agent|agents|mode|modes`） |
 | agent 选择 | Tab 切换、`@general` 提及、hidden 不进补全 | `jita agent list|show|run`、GUI Tab / `@`、composer |
-| 权限 | `Rule{action,resource,effect: allow\|deny\|ask}`、last-match 通配、默认 `* allow` + `read *.env ask`；请求回复 `once/always/reject`；`external_directory`/`read`/`edit` 路径动作、`~`/`$HOME` 展开 | `jita_agent::permission` |
+| 权限 | `Rule{action,resource,effect: allow\|deny\|ask}`、last-match 通配、默认 `* allow` + `read *.env ask` + `external_directory ask`；请求回复 `once/always/reject`；`external_directory`/`read`/`edit` 路径动作、`~`/`$HOME` 展开；越界路径走 external_directory 询问，批准后放行 | `jita_agent::permission`（`external_directory()`） + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门 |
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
 | 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` | `tools::meta` |
 | 工具（其它） | `image-generate`、`video-generate`、`mcp-resource`、`mcp-events`、`opencode`、`codemode` | `tools::media` / `tools::meta` / `tools::codemode` |
@@ -79,11 +79,19 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
    `preferAgents`（同目录有 AGENTS.md 就不读 CLAUDE.md）、`filenames`（claude 开关）、
    全局 `~/.claude/CLAUDE.md` 回退、global→nearest→farthest 渲染顺序；
    `jita agent config` 的 `discovered_instructions` 让实际生效文件可见。
+11. **K external_directory 权限接线与安全修复**：`external_directory` 此前是对照表
+   虚标——`safe_path` 对绝对路径（哪怕 `/etc/passwd`）只要不含 `..` 就放行。阶段 K
+   接线 `permission::external_directory`（展开 `~`/`$HOME`、词法越界判断、默认 `ask`
+   规则）、`safe_path` 越界拦截 + `allow_external` 授权、GDK `call()` 越界改用
+   `external_directory` 动作询问（放行后传 `allow_external`）、`write` 工具获批后直接写
+   外部路径；`AgentInfo.options`（agent 级 provider 参数）透传到 `model_overrides`。
 
 ## 5. 与 opencode 的差异（有意保留）
 
 - 工具名 `write_file` 作为 `write` 的别名保留（jita 既有会话日志与验收依赖它）；
-- 所有工具默认在**工作区内**执行，外部副作用仍走文档 02 的意图记录 + 权限系统；
+- 所有工具默认在**工作区内**执行；工作区外路径需 `external_directory` 权限批准
+  （默认 `ask`，可 `jita agent permission allow external_directory <dir>` 持久化放行），
+  外部副作用仍走文档 02 的意图记录 + 权限系统；
 - 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
 - LSP：实现了完整的 stdio LSP 客户端与 `lsp-diagnostics` 工具，但**外部语言服务器二进制**
@@ -97,7 +105,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–J）
+## 6. 实现状态与证据（阶段 A–K）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -119,7 +127,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 域化 hooks（8 域 15 事件、域过滤注册、运行时触发） | `cargo test -p jita-agent hooks::tests`（5 项）、`cargo test -p jita-session agent_runtime::tests::runtime_hook_bus_covers_all_eight_domains`（1 项）；真窗口截图 `docs/story-shots/27` |
 | 运行时自动压缩（provider 请求边界折叠、脚本零回归、config/环境变量驱动） | `cargo test -p jita-agent session::tests`（6 项）、`cargo test -p jita-session provider::tests::compact_request_messages_folds_only_when_enabled`、`cargo test -p jita --test agent_compaction`（5 项端到端：脚本默认/脚本开启不折叠回归防护/provider 请求含 `<compaction>`/默认不压缩/config.toml 驱动） |
 | instruction 发现语义（AGENTS.md 优先 / CLAUDE.md 回退 / 全局 `~/.claude/CLAUDE.md` 回退 / global 先 / claude 开关） | `cargo test -p jita-agent instruction::tests`（3 项：回退不重复、全局回退与顺序、claude 开关）、`cargo test -p jita --test instruction_cli`（2 项端到端：`jita agent config` 的 `discovered_instructions` 在真实命令里体现语义）；真窗口冒烟截图 `docs/story-shots/28` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **195 passed / 0 failed**（`verify-milestones.sh all` exit=0，249 ok） |
+| external_directory 权限动作（越界路径询问/批准后放行、`~`/`$HOME` 展开、路径动作资源匹配） | `cargo test -p jita-agent permission::tests`（3 项：越界纯函数/默认 ask/路径动作展开）+ `tools::tests::safe_path_*`（2 项）、`cargo test -p jita --test external_directory`（2 项端到端：默认被拦写 permission 记录工具不执行 / `jita agent permission allow` 批准后外部文件真正写入）；真窗口截图 `docs/story-shots/29` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **202 passed / 0 failed**（`verify-milestones.sh all` exit=0，255 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -146,4 +155,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - **阶段 J**：instruction 语义改动后 GUI 冒烟——窗口正常启动、状态带 `Build ⌘⇧A`、
   空状态「让 agent 做点什么」正常渲染，确认后端 instruction 变更不影响 GUI。
   截图 `docs/story-shots/28`（instruction 回退的命令级证据见 `instruction_cli` 测试）。
+- **阶段 K**：构造含 `external_directory` 权限记录的会话，GUI 时间线渲染
+  「权限 · 待批准 external_directory · /tmp/jita-k-gui/outside」卡片 + 「总是允许」
+  按钮，证明越界路径权限动作在真实桌面可见；截图 `docs/story-shots/29`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

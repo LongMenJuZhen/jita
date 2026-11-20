@@ -17,6 +17,7 @@ cargo run -- cloud status       # 多机接入状态（单机 / coordinator / �
 cargo run -- dev coordinator-sim --port 8787   # 本地模拟 coordinator（不依赖 Cloudflare）
 cargo run -- agent list                        # 内置/自定义 agent、权限与工具
 cargo run -- agent permission list             # 权限规则与待批准请求（allow/deny/reply）
+cargo run -- agent permission allow external_directory /tmp/x   # 批准工作区外目录访问
 cargo run -- agent subtask list --dir DIR      # task 工具登记的子任务（run 可真实起子会话）
 cargo run -- agent title --session S --dir DIR --model   # 用真实模型生成会话标题
 cargo run -- agent config                                  # config.toml 解析结果 + 实际生效的 instructions
@@ -32,6 +33,10 @@ cargo build -p jita --no-default-features   # 无图形依赖的构建（服务�
 instructions：逐级发现 `AGENTS.md`（同目录优先于 `CLAUDE.md`，后者为回退）、
 全局 `~/.config/jita/AGENTS.md`（缺失时回退 `~/.claude/CLAUDE.md`）；
 `jita agent config` 的 `discovered_instructions` 列出实际生效的文件。
+
+工作区外路径：工具默认只访问工作区内文件；访问外部路径（绝对路径或 `~/...`）需
+`external_directory` 权限（默认询问，可用 `jita agent permission allow external_directory <dir>`
+持久化批准），路径动作会展开 `~` / `$HOME`。
 
 agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 `.jita/config.toml`
 合并，支持内联 agents/命令、额外 instructions/skills/references、全局权限、default_agent、

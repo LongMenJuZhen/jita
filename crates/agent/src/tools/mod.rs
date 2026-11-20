@@ -8,11 +8,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::definition::AgentInfo;
-use crate::permission::{PermissionEffect, PermissionGate, evaluate};
+use crate::permission::{PermissionEffect, PermissionGate, evaluate, expand_home, external_directory};
 
 pub mod codemode;
 pub mod fs;
@@ -64,6 +64,8 @@ pub struct ToolContext {
     pub references: Arc<std::collections::BTreeMap<String, PathBuf>>,
     /// 文档 15 阶段 H：LSP server 配置（config.lsp）
     pub lsp_servers: Arc<Vec<crate::lsp::LspServer>>,
+    /// 文档 15 阶段 K：是否已获 external_directory 权限（允许访问工作区外路径）
+    pub allow_external: bool,
     /// 是否允许网络工具（离线时明确失败，不挂住）
     pub network: bool,
     /// 输出字符上限（opencode 也截断大输出）
@@ -83,6 +85,7 @@ impl ToolContext {
             formatters: Arc::new(Vec::new()),
             references: Arc::new(std::collections::BTreeMap::new()),
             lsp_servers: Arc::new(Vec::new()),
+            allow_external: false,
             network: true,
             output_limit: 50_000,
         }
@@ -93,18 +96,33 @@ impl ToolContext {
         self
     }
 
-    /// 工作区内的安全路径；越界路径拒绝（external_directory 由权限层决定是否放行）。
+    /// 文档 15 阶段 K：external_directory 已获批准时允许工作区外访问。
+    pub fn with_external(mut self, allow: bool) -> Self {
+        self.allow_external = allow;
+        self
+    }
+
+    /// 工作区内的安全路径（对齐 opencode 的 external_directory 权限动作）：
+    /// - 拒绝 `..` 逃逸；
+    /// - 展开 `~` / `$HOME`（路径类动作）；
+    /// - 绝对路径或展开后越出工作区时，除非已批准 `external_directory`，否则拒绝。
+    /// 这样 `read /etc/passwd`、`edit ~/x` 默认不会静默读写工作区外文件。
     pub fn safe_path(&self, raw: &str) -> Result<PathBuf> {
-        let path = std::path::Path::new(raw);
-        let joined = if path.is_absolute() {
-            // 绝对路径只允许落在工作区内
-            path.to_path_buf()
+        anyhow::ensure!(!raw.contains(".."), "路径不允许 .. : {raw}");
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let expanded = expand_home(raw, &home);
+        let p = Path::new(&expanded);
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
         } else {
-            self.workspace.join(path)
+            self.workspace.join(p)
         };
+        let outside = external_directory(raw, &self.workspace, &home).is_some();
         anyhow::ensure!(
-            !raw.contains(".."),
-            "路径不允许 .. : {raw}"
+            !outside || self.allow_external,
+            "路径 {raw} 越出工作区 {}，需要 external_directory 权限\
+             （可用 jita agent permission allow external_directory <dir> 批准）",
+            self.workspace.display()
         );
         Ok(joined)
     }
@@ -335,6 +353,42 @@ pub fn arg_opt_str<'a>(args: &'a Value, key: &str, default: &'a str) -> &'a str 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_path_contains_workspace_escapes_and_honors_external_permission() {
+        let dir = std::env::temp_dir().join(format!("jita-safepath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext::new(dir.clone());
+        // 工作区内相对路径放行
+        assert!(ctx.safe_path("a.txt").is_ok());
+        // .. 硬拒绝
+        assert!(ctx.safe_path("../escape").is_err());
+        // 工作区外绝对路径默认拒绝（external_directory 未批准）
+        let outside = std::env::temp_dir().join("jita-safepath-outside.txt");
+        let ext_err = ctx.safe_path(outside.to_str().unwrap());
+        assert!(ext_err.is_err(), "越界路径应要求 external_directory 权限");
+        assert!(ext_err.unwrap_err().to_string().contains("external_directory"));
+        // 批准后放行
+        let ctx2 = ToolContext::new(dir.clone()).with_external(true);
+        assert!(ctx2.safe_path(outside.to_str().unwrap()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_path_expands_home_only_when_external_permitted() {
+        // ~ 展开后落在 home（工作区外），默认需 external_directory 权限。
+        let dir = std::env::temp_dir().join(format!("jita-safepath-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext::new(dir.clone());
+        if std::env::var_os("HOME").is_some() {
+            assert!(ctx.safe_path("~/jita-test.txt").is_err(), "~/ 应在工作区外，需 external_directory 权限");
+            let ctx2 = ToolContext::new(dir.clone()).with_external(true);
+            assert!(ctx2.safe_path("~/jita-test.txt").is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn registry_has_every_opencode_tool_and_jita_aliases() {

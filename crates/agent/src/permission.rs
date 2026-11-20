@@ -5,7 +5,7 @@
 //! 未匹配到任何规则时默认 `ask`（不静默放行）。
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,6 +114,9 @@ pub fn default_rules() -> Ruleset {
         PermissionRule::new("read", "*.env", PermissionEffect::Ask),
         PermissionRule::new("read", "*.env.*", PermissionEffect::Ask),
         PermissionRule::new("read", "*.env.example", PermissionEffect::Allow),
+        // 文档 15 阶段 K：访问工作区外路径需要 external_directory 批准
+        // （对齐 opencode 默认行为；explore agent 覆盖为 allow）。
+        PermissionRule::new("external_directory", "*", PermissionEffect::Ask),
     ]
 }
 
@@ -128,6 +131,49 @@ pub fn expand_home(resource: &str, home: &std::path::Path) -> String {
         }
     }
     resource.to_owned()
+}
+
+/// 词法规范化路径（去掉 `.` 分量；`..` 分量按目录回退）。
+/// 不访问文件系统，因此目标文件不存在时也能判断越界。
+fn lexically_normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// 文档 15 阶段 K：判断工具路径是否越出工作区，返回需要
+/// `external_directory` 权限的外部目录字符串；`None` 表示在工作区内。
+///
+/// - 展开 `~` / `$HOME`（对齐 opencode `pathActions` 的路径展开）；
+/// - 绝对路径直接参与判断，相对路径按 `workspace` 拼接；
+/// - 含 `..` 的路径交给 `safe_path` 硬拒绝，这里不视为 external_directory；
+/// - 授权粒度取「包含目标的目录」（父目录），不依赖文件系统状态，纯词法确定。
+pub fn external_directory(raw: &str, workspace: &Path, home: &Path) -> Option<String> {
+    if raw.is_empty() || raw == "*" || raw.contains("..") {
+        return None;
+    }
+    let expanded = expand_home(raw, home);
+    let p = Path::new(&expanded);
+    let resolved = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        workspace.join(p)
+    };
+    let normalized = lexically_normalize(&resolved);
+    let ws = lexically_normalize(workspace);
+    if normalized.starts_with(&ws) {
+        return None;
+    }
+    let dir = normalized.parent().unwrap_or(&normalized).to_path_buf();
+    Some(dir.display().to_string())
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -209,7 +255,18 @@ impl PermissionGate {
     }
 
     pub fn ask(&self, action: &str, resources: &[String], message: &str) -> Decision {
-        let primary = resources.first().map(String::as_str).unwrap_or("*");
+        // 文档 15 阶段 K：路径类动作的规则资源先展开 ~ / $HOME（对齐 opencode
+        // `core/permission.ts` 的 pathActions），使 `read ~/x` 与规则 `~/x` 能匹配。
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let expanded: Vec<String> = if is_path_action(action) {
+            resources
+                .iter()
+                .map(|r| expand_home(r, &home))
+                .collect()
+        } else {
+            resources.to_vec()
+        };
+        let primary = expanded.first().map(String::as_str).unwrap_or("*");
         match self.effect(action, primary) {
             PermissionEffect::Allow => Decision::Allow,
             PermissionEffect::Deny => Decision::Deny,
@@ -223,7 +280,7 @@ impl PermissionGate {
                     REQUEST_COUNTER.fetch_add(1, Ordering::SeqCst)
                 ),
                 action: action.to_owned(),
-                resources: resources.to_vec(),
+                resources: expanded,
                 message: message.to_owned(),
             }),
         }
@@ -297,6 +354,50 @@ mod tests {
             evaluate_many("edit", "src/lib.rs", &[&rules, &later]).effect,
             PermissionEffect::Allow
         );
+    }
+
+    #[test]
+    fn external_directory_detects_paths_outside_workspace() {
+        let ws = std::path::Path::new("/proj/ws");
+        let home = std::path::Path::new("/home/lmz");
+        // 工作区内：相对路径与工作区内绝对路径
+        assert_eq!(external_directory("a.txt", ws, home), None);
+        assert_eq!(external_directory("src/a.rs", ws, home), None);
+        assert_eq!(external_directory("/proj/ws/a.txt", ws, home), None);
+        // 工作区外：绝对路径取父目录
+        assert_eq!(external_directory("/etc/passwd", ws, home), Some("/etc".into()));
+        // ~ 展开后越界，取父目录（home 本身）
+        assert_eq!(external_directory("~/secret", ws, home), Some("/home/lmz".into()));
+        assert_eq!(external_directory("$HOME/secret", ws, home), Some("/home/lmz".into()));
+        // .. 交给 safe_path 硬拒绝，不算 external_directory
+        assert_eq!(external_directory("../escape", ws, home), None);
+        // 通配/空资源不触发
+        assert_eq!(external_directory("*", ws, home), None);
+    }
+
+    #[test]
+    fn external_directory_defaults_to_ask_and_explore_allows() {
+        assert_eq!(
+            evaluate("external_directory", "/tmp", &default_rules()).effect,
+            PermissionEffect::Ask
+        );
+        // 用户保存的 allow 规则优先生效
+        let gate = PermissionGate::with_saved(
+            default_rules(),
+            vec![PermissionRule::new("external_directory", "/tmp", PermissionEffect::Allow)],
+        );
+        assert_eq!(gate.effect("external_directory", "/tmp"), PermissionEffect::Allow);
+        assert_eq!(gate.effect("external_directory", "/etc"), PermissionEffect::Ask);
+    }
+
+    #[test]
+    fn path_action_resources_expand_home() {
+        let gate = PermissionGate::new(vec![
+            PermissionRule::new("read", "/home/lmz/*", PermissionEffect::Deny),
+        ]);
+        // read 是 path action：~/secret 展开成 /home/lmz/secret 后命中 deny
+        let d = gate.ask("read", &["~/secret".into()], "允许读取？");
+        assert_eq!(d, Decision::Deny);
     }
 
     #[test]

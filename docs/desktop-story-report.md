@@ -130,7 +130,7 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | --- | --- | --- | --- |
 | I1 域化 hooks 会话回归 | `Ctrl+N` 建会话 → composer 输入 `write files now` → `Return` | 时间线渲染 6 个 `write_file gdk-step-N.txt → 11 bytes` 工具行，每个后紧跟 `hooks · [hook] tool.before write_file · [hook] tool.after write_file (65 chars)` 反馈行，末尾「任务已结束」；确认改了 `call`/`apply_effects`/`run_gdk` 核心路径后**不死循环**、会话正常收尾 | `27-domain-hooks-session.png` |
 
-补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（5 项，域过滤注册/8 域映射）、`cargo test -p jita-session`（8 项，含 `runtime_hook_bus_covers_all_eight_domains`、`compact_request_messages_folds_only_when_enabled`）、`cargo test -p jita --test agent_compaction`（5 项端到端，含「脚本模式即使开启压缩也绝不折叠」的死循环回归防护、provider 请求 `<compaction>` 折叠可见证据）、`cargo test --workspace`（阶段 I 提交时 191/0；阶段 J 后 195/0）、`verify-milestones.sh all` exit=0（阶段 I 243 ok；阶段 J 249 ok）。
+补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（5 项，域过滤注册/8 域映射）、`cargo test -p jita-session`（8 项，含 `runtime_hook_bus_covers_all_eight_domains`、`compact_request_messages_folds_only_when_enabled`）、`cargo test -p jita --test agent_compaction`（5 项端到端，含「脚本模式即使开启压缩也绝不折叠」的死循环回归防护、provider 请求 `<compaction>` 折叠可见证据）、`cargo test --workspace`（阶段 I 提交时 191/0；阶段 K 后 202/0）、`verify-milestones.sh all` exit=0（阶段 I 243 ok；阶段 K 255 ok）。
 
 > 备注：阶段 I 开发中曾在 `SessionLoader::load()` 折叠历史导致脚本推理的
 > tool_request 计数永远变小而死循环；已把自动压缩移到 `ProviderInference::infer`
@@ -151,4 +151,16 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 - 删掉 `AGENTS.md` 后回退列出 `CLAUDE.md`，`JITA_INSTRUCTION_CLAUDE=0` 时不再列；
 - 全局 `~/.claude/CLAUDE.md` 在 `~/.config/jita/AGENTS.md` 缺失时回退生效，且排在 project instruction 之前。
 
-补充可见证据（已通过）：`cargo test -p jita-agent instruction::tests`（3 项）、`cargo test -p jita --test instruction_cli`（2 项端到端）、`cargo test --workspace` 195/0、`verify-milestones.sh all` exit=0（249 ok）。
+补充可见证据（已通过）：`cargo test -p jita-agent instruction::tests`（3 项）、`cargo test -p jita --test instruction_cli`（2 项端到端）、`cargo test --workspace`（阶段 J 提交时 195/0；阶段 K 后 202/0）、`verify-milestones.sh all` exit=0（阶段 J 249 ok；阶段 K 255 ok）。
+
+## agent 阶段 K 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-k-gui/home`，会话目录 `/tmp/jita-k-gui/sessions` 由 provider mock 产生含 `external_directory` 权限记录的会话日志）。截图见 `docs/story-shots/29`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| K1 external_directory 权限卡片 | `launch_app`（带该 sessions 目录）→ `focus_window` → `screenshot` | GUI 时间线渲染「权限 · 待批准 external_directory · /tmp/jita-k-gui/outside」琥珀卡片 + 「总是允许」按钮；`dev tui` 显示 `{"permission":{"action":"external_directory","resources":["/tmp/jita-k-gui/outside"]}}`，证明此前虚标 + 安全缺口的权限动作真正接线并在真实桌面可见 | `29-external-directory-permission.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent permission::tests`（3 项：越界纯函数 / 默认 ask 规则 / 路径动作 `~` 展开）、`cargo test -p jita-agent tools::tests::safe_path_*`（2 项：默认拒绝越界 / `allow_external` 放行）、`cargo test -p jita --test external_directory`（2 项端到端：默认被拦写 permission 记录且工具不执行 / `jita agent permission allow` 批准后外部文件真正写入、chain_valid、意图/完成记录齐全）、`cargo test --workspace` 202/0、`verify-milestones.sh all` exit=0（255 ok）。
+
+> 安全说明：阶段 K 前 `safe_path` 对绝对路径（哪怕 `/etc/passwd`）只要不含 `..` 就放行，`read`/`edit` 会静默读写工作区外文件。阶段 K 后越界路径默认需 `external_directory` 权限批准（默认 `ask`），修复该缺口；M0–M5 脚本模式工具都在工作区内（相对路径），零回归。

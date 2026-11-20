@@ -167,6 +167,7 @@ impl AgentRuntime {
             formatters: self.formatter_specs.clone(),
             references: self.references.clone(),
             lsp_servers: Arc::new(self.config.lsp_servers()),
+            allow_external: false,
             network: self.network,
             output_limit: 50_000,
         }
@@ -195,6 +196,11 @@ impl AgentRuntime {
             };
         };
         let mut body = a.request_body.clone();
+        // 文档 15 阶段 K：agent 级 options（v1 `options` 与未知 frontmatter 字段）
+        // 作为 provider 特定参数透传（对齐 opencode 的 StructWithRest）。
+        for (k, v) in &a.options {
+            body.insert(k.clone(), v.clone());
+        }
         if let Some(v) = &a.variant {
             // variant 不是 OpenAI 标准字段，放进 request_params 由兼容厂商消费
             body.insert("variant".into(), Value::String(v.clone()));

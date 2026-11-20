@@ -111,10 +111,22 @@ impl Tool for WriteTool {
             .to_string_lossy()
             .to_string();
         let key = arg_opt_str(args, "intent_key", "?");
-        let result = WriteFileTool.execute(
-            &json!({"path": rel, "content": content, "intent_key": key}),
-            &ctx.workspace,
-        )?;
+        // 文档 15 阶段 K：external_directory 已获批准（safe_path 只会在此情况下
+        // 放行工作区外的绝对路径）。WriteFileTool 强制相对路径 + effects.log 计数，
+        // 对外部路径不适用，直接写目标文件。M0 的工作区内脚本验收不受影响。
+        let external = dest.is_absolute() && !dest.starts_with(&ctx.workspace);
+        let result = if external {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dest, content)?;
+            json!({ "path": dest.display().to_string(), "bytes": content.len(), "external": true })
+        } else {
+            WriteFileTool.execute(
+                &json!({"path": rel, "content": content, "intent_key": key}),
+                &ctx.workspace,
+            )?
+        };
         let mut out = result.clone();
         if let Some(obj) = out.as_object_mut() {
             obj.insert("formatted".into(), format_written(&[dest], ctx));

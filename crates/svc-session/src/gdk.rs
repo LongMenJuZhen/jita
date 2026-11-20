@@ -248,23 +248,38 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             "send_message" => SideEffectClass::ExternalUnverifiable,
             _ => SideEffectClass::Internal,
         };
+        // 文档 15 阶段 K：external_directory 权限动作（访问工作区外路径需批准）。
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let mut allow_external = false;
 
         // 文档 15：权限闸门（agent 规则 + 用户保存的「总是允许」规则）。
         // 外部副作用工具沿用文档 02 的规则，不走 agent 权限。
         if !matches!(tool_name, "external_push" | "send_message") {
-            let action = self
+            let mut action = self
                 .runtime
                 .agent
                 .tools
                 .get(tool_name)
                 .map(|t| t.action().to_owned())
                 .unwrap_or_else(|| tool_name.to_owned());
-            let resource = args
-                .get("path")
-                .or_else(|| args.get("filePath"))
+            // 与工具内 safe_path 一致：filePath 优先。
+            let mut resource = args
+                .get("filePath")
+                .or_else(|| args.get("path"))
                 .and_then(Value::as_str)
                 .unwrap_or("*")
                 .to_owned();
+            // 路径越出工作区 → 改用 external_directory 动作询问（对齐
+            // opencode `core/permission.ts` 的 pathActions）。相对路径在工作区内，
+            // 不触发；因此 M0–M5 脚本模式零回归。
+            if let Some(dir) = jita_agent::permission::external_directory(
+                &resource,
+                &self.runtime.workspace,
+                &home,
+            ) {
+                action = "external_directory".to_owned();
+                resource = dir;
+            }
             let decision = self
                 .runtime
                 .agent
@@ -273,7 +288,9 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 .unwrap()
                 .ask(&action, &[resource.clone()], &format!("允许 {action} {resource}？"));
             match decision {
-                jita_agent::Decision::Allow => {}
+                jita_agent::Decision::Allow => {
+                    allow_external = action == "external_directory";
+                }
                 jita_agent::Decision::Deny => {
                     // 拒绝也写进日志，替补后能重放「为什么没执行」
                     let mut log = self.runtime.log.lock().unwrap();
@@ -364,12 +381,21 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 "external": true,
             })
         } else if tool_name == "write_file" && self.runtime.container.is_some() {
-            // M1：容器执行保留原有语义（intent_key 等参数不变）
+            // M1：容器执行保留原有语义（intent_key 等参数不变）。
+            // 阶段 K：容器 exec_write_file 不走 safe_path，这里补一道越界拦截。
             let c = self.runtime.container.as_ref().unwrap();
             let path = args
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ErrorData::invalid_params("write_file: missing `path`", None))?;
+            if jita_agent::permission::external_directory(path, &self.runtime.workspace, &home).is_some()
+                && !allow_external
+            {
+                return Err(ErrorData::internal_error(
+                    format!("路径 {path} 越出工作区，需要 external_directory 权限"),
+                    None,
+                ));
+            }
             let content = args
                 .get("content")
                 .and_then(Value::as_str)
@@ -385,11 +411,15 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .to_path_buf();
-            let ctx = self.runtime.agent.tool_context(
-                self.runtime.workspace.clone(),
-                &self.runtime.agent.agent_id,
-                session_dir,
-            );
+            let ctx = self
+                .runtime
+                .agent
+                .tool_context(
+                    self.runtime.workspace.clone(),
+                    &self.runtime.agent.agent_id,
+                    session_dir,
+                )
+                .with_external(allow_external);
             let result = self
                 .runtime
                 .agent
