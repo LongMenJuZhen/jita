@@ -17,16 +17,19 @@
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
 | 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` | `tools::meta` |
 | 工具（其它） | `image-generate`、`video-generate`、`mcp-resource`、`mcp-events`、`opencode`、`codemode` | `tools::media` / `tools::meta` / `tools::codemode` |
-| 系统提示 | 环境信息 + instructions（`AGENTS.md`/`CLAUDE.md`/`instruction` 配置） + agent system | `prompt::system_prompt` / `instruction` |
+| 系统提示 | 环境信息 + instructions（`AGENTS.md`/`CLAUDE.md`/`instruction` 配置 + config.instructions 路径/glob/URL） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction` / `config` |
 | 上下文 | compaction（压缩）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` |
-| 命令 | `/command` markdown：`description`、`agent`、`model`、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`!`shell`、@file | `command` |
+| 命令 | `/command` markdown：`description`、`agent`、`model`、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`!`shell`、@file；config.commands 内联定义 | `command` + `config::inline_commands`（GUI/CLI 合并） |
 | skills | `SKILL.md`（`name`、`description`）、`skill://` URI、`skill` 权限 | `skill` |
-| 引用 | `@file`、`@dir`、`@agent`、`@skill` 展开 | `reference` |
+| 引用 | `@file`、`@dir`、`@agent`、`@skill` 展开；config.references 命名 local/git 外部上下文源 | `reference::expand` / `expand_with_sources` / `config::reference_sources` |
 | todo | 会话内待办列表（pending/in_progress/completed/cancelled） | `todo` |
 | MCP | MCP servers → 工具与资源 | `mcp` |
 | hooks | `tool.execute.before/after`、permission、compaction、title | `hooks` |
 | 模型 | agent 级 `model`/`variant`/`temperature`/`top_p`、`request` headers/body | `definition` + `jita-session::provider` |
-| 输出 | 截断、metadata、diff、格式化/LSP | `tools::ToolResult` |
+| 输出 | 截断、metadata、diff | `tools::ToolResult` |
+| 写后格式化 | `formatter.ts` 内置表（rustfmt/gofmt/prettier/clang-format/black/shfmt…），按扩展名匹配 + 可执行文件探测 + `$FILE` 模板，写后自动跑 | `formatter`（内置 11 个）+ `tools::fs` 的 `format_written`，由 `config.formatter` 覆盖 |
+| LSP 诊断 | `config.lsp` servers（`command`/`extensions`/`env`/`initialization`/`disabled`）→ diagnostics | `lsp::LspClient`（stdio、`Content-Length` 帧、initialize→didOpen→publishDiagnostics→shutdown）+ `lsp-diagnostics` 工具 |
+| 配置 | `config.toml`：`default_agent`/`model`/`permissions`/`agents`/`commands`/`instructions`/`skills`/`references`/`formatter`/`lsp` + 声明式字段（`watcher`/`plugins`/`mcp`/`compaction`/`worktree`/`warming`/`websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`） | `config::AgentConfig`（全局→项目合并，`JITA_CONFIG_DIR` 覆盖）+ `jita agent config` |
 
 ## 2. 分层
 
@@ -61,6 +64,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
    GUI 权限卡片「总是允许」按钮，重启/新会话加载规则后放行）；
    `task` 工具登记子任务到 `subtasks.jsonl` + `jita agent subtask list|run` 真实启动子会话；
    `title`/`summary`/`compact` 用 `--model` 接 OpenAI 兼容端点（未配置显式 fallback）。
+8. **H 配置层与格式化/LSP**：`config.toml` 全局→项目合并（内联 agents/commands、额外
+   instructions/skills/references、全局 permissions、default_agent/model）；写后格式化
+   formatter（内置表 + 自定义）；stdio LSP 诊断客户端 + `lsp-diagnostics` 工具；
+   `jita agent config` 可见入口；CLI/GUI/运行时全部接线，对照表第 1 节全部条目坐实。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -68,8 +75,15 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - 所有工具默认在**工作区内**执行，外部副作用仍走文档 02 的意图记录 + 权限系统；
 - 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
+- LSP：实现了完整的 stdio LSP 客户端与 `lsp-diagnostics` 工具，但**外部语言服务器二进制**
+  （rust-analyzer/gopls/tsserver…）需要用户本机安装并在 `config.lsp` 声明；未配置时明确报错。
+- formatter：内置表按扩展名探测可执行文件，机器上没装对应格式化器就跳过（不静默改文件）。
+- config.references 的 `git` 源只保留解析，不做 clone（需网络 + 凭据）；`local` 源完整可用。
+- config 的声明式字段（`watcher`/`plugins`/`mcp`/`compaction`/`worktree`/`warming`/
+  `websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`）保留解析，不假装接线：
+  它们要么需要外部服务，要么与 jita「日志即真相 + 单机离线」的架构不同。
 
-## 6. 实现状态与证据（阶段 A–G）
+## 6. 实现状态与证据（阶段 A–H）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -84,7 +98,11 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | CLI / 真实会话接入（list/show/tools/run、plan 拒绝写、build 脚本循环、agent run） | `cargo test -p jita --test agent_runtime`（共 7 项） |
 | GUI 状态（注册表/选择/@ 提及、@ 补全/PickMention、权限/todo/hooks 卡片时间线投影） | `cargo test -p jita --test agent_gui_state`（3 项）+ 真窗口截图 `docs/story-shots/17`–`21` |
 | 权限批准闭环（持久规则 + reply + GUI 按钮 + 重跑放行）、task 真实子会话、title/summary/compact 调模型 | `cargo test -p jita-agent permission::tests`（7 项）、`cargo test -p jita --test agent_runtime`（11 项，含 `permission_ask_then_always_reply_allows_rerun`、`subtask_list_and_run_starts_a_real_child_session`、`title_summary_compact_use_real_model_and_fallback_explicitly`）、`cargo test -p jita --test permission_gui`（1 项） |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **159 passed / 0 failed** |
+| config 层（内联 agents/commands、全局权限、额外 instructions/skills/references、formatter/LSP 配置） | `cargo test -p jita --test agent_config`（4 项端到端：`config` 命令、list/show/tools 接线、项目级合并、真实会话写后格式化）、`cargo test -p jita-agent config::tests`（3 项） |
+| 写后格式化（写/编辑/补丁后按扩展名跑格式化器） | `cargo test -p jita-agent formatter::tests`（3 项）、`tools::fs::tests::write_runs_configured_formatter_and_reports_outcome`、真实会话端到端 `agent_config::write_after_format_…` |
+| LSP 诊断（stdio Content-Length 帧、initialize→didOpen→publishDiagnostics、agent 工具） | `cargo test -p jita-agent lsp::tests`（5 项，含 mock LSP server 全流程 + `lsp-diagnostics` 经 Registry 调用） |
+| 额外 instructions / 命名引用源展开 | `cargo test -p jita-agent prompt::tests` / `reference::tests`（config instructions 注入 system prompt、`@<name>/<path>` 展开） |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **178 passed / 0 failed**（`verify-milestones.sh all` 全绿） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -103,4 +121,6 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - **阶段 G**：自定义 `gatekeeper` agent（`write: ask`）下，时间线渲染 6 张「权限 · 待批准」卡片，
   点「总是允许」出现 notice 且 `permission.json` 落盘；同 HOME 新会话的日志从
   `permission` 变成 `INTENT`/`RESULT`（`tool_calls=1`）——批准闭环可见。截图 `docs/story-shots/22`–`23`。
+- **阶段 H**：`config.toml` 驱动的内联 agent 出现在「选择 agent」浮层、内联命令 `/ship` 在
+  composer 渲染模板后下发、写后格式化在真实会话生效。截图 `docs/story-shots/24`–`26`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

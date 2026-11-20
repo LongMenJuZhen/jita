@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::definition::AgentInfo;
-use crate::instruction;
+use crate::instruction::{self, InstructionFile};
 use crate::tools::ToolDescriptor;
 
 pub fn environment(project: &Path) -> String {
@@ -30,6 +30,17 @@ pub fn system_prompt(
     project: &Path,
     tools: &[ToolDescriptor],
 ) -> String {
+    system_prompt_with_extra(agent, project, tools, &[])
+}
+
+/// 文档 15 阶段 H：在内置 instructions 之外追加 config 声明的额外
+/// instructions（本地路径 / glob / URL），对齐 opencode `config.instructions`。
+pub fn system_prompt_with_extra(
+    agent: &AgentInfo,
+    project: &Path,
+    tools: &[ToolDescriptor],
+    extra: &[InstructionFile],
+) -> String {
     let mut parts = vec![
         format!(
             "You are Jita, a coding agent. Active agent: {} ({}).\n{}",
@@ -43,7 +54,9 @@ pub fn system_prompt(
         ),
         format!("# Environment\n\n{}", environment(project)),
     ];
-    let instructions = instruction::instructions_text(project);
+    let mut files = instruction::discover(project);
+    files.extend(extra.iter().cloned());
+    let instructions = instruction::render(&files);
     if !instructions.is_empty() {
         parts.push(instructions);
     }
@@ -101,6 +114,26 @@ mod tests {
         let prompt = system_prompt(&plan, &root, &Registry::all().allowed_descriptors(&plan));
         assert!(prompt.contains("read-only planning mode"));
         assert!(!prompt.contains("- write:"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn system_prompt_with_extra_includes_config_instructions() {
+        let root = std::env::temp_dir().join(format!("jita-prompt-extra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("CLAUDE.md"), "BASE RULE").unwrap();
+        let agent = crate::definition::builtins()
+            .into_iter()
+            .find(|a| a.id == "build")
+            .unwrap();
+        let extra = vec![InstructionFile {
+            path: root.join("team.md"),
+            content: "CONFIG RULE SENTINEL".into(),
+        }];
+        let prompt = system_prompt_with_extra(&agent, &root, &Registry::all().descriptors(), &extra);
+        assert!(prompt.contains("BASE RULE"));
+        assert!(prompt.contains("CONFIG RULE SENTINEL"), "config instructions 应注入：{prompt}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

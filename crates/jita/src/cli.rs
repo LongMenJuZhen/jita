@@ -116,6 +116,8 @@ pub enum AgentCommand {
         #[command(subcommand)]
         command: SubtaskCommand,
     },
+    /// 打印解析后的 config.toml（文档 15 阶段 H）
+    Config,
 }
 
 #[derive(Subcommand)]

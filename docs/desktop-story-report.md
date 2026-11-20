@@ -106,4 +106,17 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | G2 点「总是允许」 | `mouse_click` 第一张卡片的按钮 | notice「已保存「总是允许 write gdk-step-0.txt」· 重跑任务即放行」；`~/.config/jita/permission.json` 落盘一条 `{action: write, resource: gdk-step-0.txt, effect: allow}` | `23-permission-always-saved.png` |
 | G3 批准闭环生效 | 同 HOME 新会话 `s2` 跑 `dev agent-run --steps 1` | 日志从 `permission` 记录变为 `INTENT`/`RESULT`（`tool_calls=1`），即规则被 `AgentRuntime` 加载后放行写工具 | 命令输出（非截图） |
 
-补充可见证据（已通过）：`cargo test -p jita --test agent_runtime`（11 项，含完整「ask → always reply → 重跑放行」端到端、`subtask run` 真实子会话、`--model` 走 mock LLM 端点）、`cargo test -p jita --test permission_gui`（GUI 按钮落盘）、`cargo test --workspace` 159/0。
+补充可见证据（已通过）：`cargo test -p jita --test agent_runtime`（11 项，含完整「ask → always reply → 重跑放行」端到端、`subtask run` 真实子会话、`--model` 走 mock LLM 端点）、`cargo test -p jita --test permission_gui`（GUI 按钮落盘）、`cargo test --workspace`（阶段 G 提交时 159/0；阶段 H 后 178/0）。
+
+
+## agent 阶段 H 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-h-gui-home`，`JITA_CONFIG_DIR=/tmp/jita-h-cfg` 指向含 `config.toml` 的目录：`default_agent = "writer"`、内联 `writer`/`reviewer` agents、内联命令 `ship`、命名引用源 `docs`、写后格式化 `marker`）。截图见 `docs/story-shots/24`–`26`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| H1 config 内联 agent | `focus_window` → `keyboard_key ctrl+shift+a` | 状态带芯片 `writer ⌘⇧A`（config 的 default_agent），浮层列出 Build / Plan / writer（Writes docs，● 选中），「共 3 个可选 agent，6 个隐藏/子 agent」（reviewer 为 subagent 不进切换列表） | `24-config-inline-agents.png` |
+| H2 内联命令渲染 | `Ctrl+N` 建会话 → composer 输入 `/ship v1` → `Return` | 时间线用户气泡显示「Ship the release: v1」（config.commands.ship 模板 `$ARGUMENTS` 渲染），6 个 `write_file gdk-step-N.txt → 11 bytes` 工具行 | `25-config-inline-command.png` `26-config-ship-and-format.png` |
+| H3 写后格式化生效 | （同一会话的脚本循环） | 工作区每个 `gdk-step-N.txt` 追加了 `FORMATTED` 行；ToolResult 里带 `formatted` outcome（`formatter=marker, ok=true`）；`hlog` 原始记录含渲染后的 `Ship the release: v1` | 命令输出 / `dev tui` / `dev replay`（`chain_valid=true`、`final_seq=25`） |
+
+补充可见证据（已通过）：`cargo test -p jita --test agent_config`（4 项端到端：`config` 命令、list/show/tools 接线、项目级合并、真实会话写后格式化）、`cargo test -p jita --test config_gui`（GUI `State::new()` 应用内联 agents）、`cargo test -p jita-agent`（63 项，含 `config::tests` 3、`formatter::tests` 3、`lsp::tests` 5、`reference`/`prompt`/`fs` 各 1）、`cargo test --workspace` 178/0。

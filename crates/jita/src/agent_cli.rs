@@ -13,6 +13,9 @@ use jita_agent::permission::{
 use jita_agent::tools::Registry as ToolRegistry;
 
 fn load(project: &Path) -> AgentRegistry {
+    // 文档 15 阶段 H：CLI 与运行时一致，应用 config.toml 的内联 agents /
+    // 全局权限 / default_agent（否则 `list`/`show`/`tools` 看不到配置里的定义）。
+    let cfg = jita_agent::config::AgentConfig::load(project);
     let mut reg = AgentRegistry::builtins();
     let _ = reg.load_default(project);
     if let Some(extra) = std::env::var_os("JITA_AGENT_ROOTS") {
@@ -21,6 +24,24 @@ fn load(project: &Path) -> AgentRegistry {
             roots.push(dir);
         }
         let _ = reg.load_paths(&roots, None);
+    }
+    for a in cfg.inline_agents() {
+        if a.disabled {
+            reg.agents.remove(&a.id);
+        } else {
+            reg.agents.insert(a.id.clone(), a);
+        }
+    }
+    if let Some(id) = &cfg.default_agent {
+        if reg.get(id).is_some_and(|a| a.is_selectable()) {
+            reg.default_id = id.clone();
+        }
+    }
+    // 全局权限叠加到每个 agent 的规则之后（last-match wins，与 AgentRuntime 一致）
+    if let Some(global) = &cfg.permissions {
+        for a in reg.agents.values_mut() {
+            a.permissions.extend(global.clone());
+        }
     }
     reg
 }
@@ -281,6 +302,38 @@ pub fn run(command: AgentCommand) -> Result<()> {
         }
         AgentCommand::Permission { command } => run_permission(command),
         AgentCommand::Subtask { command } => run_subtask(command),
+        AgentCommand::Config => {
+            let project = std::env::current_dir()?;
+            let cfg = jita_agent::config::AgentConfig::load(&project);
+            let agent_ids: Vec<&String> = cfg.agents.keys().collect();
+            let command_ids: Vec<&String> = cfg.commands.keys().collect();
+            let reference_ids: Vec<&String> = cfg.references.keys().collect();
+            println!(
+                "{}",
+                json!({
+                    "paths": jita_agent::config::AgentConfig::paths(&project)
+                        .iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                    "default_agent": cfg.default_agent,
+                    "model": cfg.model,
+                    "global_permissions": cfg.permissions.as_ref().map(|r| r.len()).unwrap_or(0),
+                    "inline_agents": agent_ids,
+                    "inline_commands": command_ids,
+                    "instructions": cfg.instructions,
+                    "skills": cfg.skills,
+                    "references": reference_ids,
+                    "formatter_enabled": cfg.formatter.as_ref().map(|f| f.enabled).unwrap_or(true),
+                    "formatter_specs": cfg.formatter_specs().iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+                    "declared": {
+                        "lsp": cfg.lsp.is_some(),
+                        "watcher": cfg.watcher.is_some(),
+                        "plugins": cfg.plugins.is_some(),
+                        "mcp": cfg.mcp.is_some(),
+                        "compaction": cfg.compaction.is_some(),
+                    },
+                })
+            );
+            Ok(())
+        }
     }
 }
 

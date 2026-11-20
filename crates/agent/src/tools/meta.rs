@@ -470,8 +470,19 @@ mod tests {
     use super::*;
 
     fn ctx() -> ToolContext {
-        let dir = std::env::temp_dir().join(format!("jita-meta-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        // 每个测试用独立目录：并行时共享固定目录会被别的测试的 remove_dir_all 删掉，
+        // 导致 task 工具写 subtasks.jsonl 时 NotFound（阶段 G 暴露的既有竞态）。
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "jita-meta-{}-{}-{}",
+            std::process::id(),
+            n,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         ToolContext::new(dir)
     }

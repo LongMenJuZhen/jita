@@ -4,9 +4,12 @@
 //! 由 `jita-session` 接入 GDK 的工具 provider 与 system prompt。
 
 pub mod command;
+pub mod config;
 pub mod definition;
+pub mod formatter;
 pub mod hooks;
 pub mod instruction;
+pub mod lsp;
 pub mod mcp;
 pub mod permission;
 pub mod prompt;

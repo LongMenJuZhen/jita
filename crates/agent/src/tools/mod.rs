@@ -58,6 +58,12 @@ pub struct ToolContext {
     pub todos: Arc<Mutex<Vec<TodoItem>>>,
     pub skills: Arc<Vec<SkillInfo>>,
     pub agents: Arc<Vec<AgentInfo>>,
+    /// 文档 15 阶段 H：写后格式化器（config 驱动；空 = 不格式化）
+    pub formatters: Arc<Vec<crate::config::FormatterSpec>>,
+    /// 文档 15 阶段 H：命名外部上下文源（config.references）
+    pub references: Arc<std::collections::BTreeMap<String, PathBuf>>,
+    /// 文档 15 阶段 H：LSP server 配置（config.lsp）
+    pub lsp_servers: Arc<Vec<crate::lsp::LspServer>>,
     /// 是否允许网络工具（离线时明确失败，不挂住）
     pub network: bool,
     /// 输出字符上限（opencode 也截断大输出）
@@ -74,6 +80,9 @@ impl ToolContext {
             todos: Arc::new(Mutex::new(Vec::new())),
             skills: Arc::new(Vec::new()),
             agents: Arc::new(crate::definition::builtins()),
+            formatters: Arc::new(Vec::new()),
+            references: Arc::new(std::collections::BTreeMap::new()),
+            lsp_servers: Arc::new(Vec::new()),
             network: true,
             output_limit: 50_000,
         }
@@ -192,6 +201,7 @@ impl Registry {
             Arc::new(media::ImageGenerateTool),
             Arc::new(media::VideoGenerateTool),
             Arc::new(codemode::CodeModeTool),
+            Arc::new(crate::lsp::LspDiagnosticsTool),
         ];
         for t in tools {
             reg.tools.insert(t.name().to_owned(), t);

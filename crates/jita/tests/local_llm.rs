@@ -122,7 +122,10 @@ fn m0_local_small_model_drives_a_real_tool_call() -> Result<()> {
         }
         let report: Value = serde_json::from_slice(&out.stdout)?;
         let a_txt = ws.join("a.txt");
-        let file_ok = a_txt.exists() && std::fs::read_to_string(&a_txt)? == "hello";
+        // 小模型偶发给内容加尾随换行（"hello\n"）；测试意图是「模型给出的参数
+        // 真实写进工作区」，trim 后比较即可，仍要求 tool_call 真实执行 + 文件真实写入。
+        let file_ok = a_txt.exists()
+            && std::fs::read_to_string(&a_txt)?.trim() == "hello";
         if report["tool_calls"].as_u64().unwrap_or(0) >= 1 && file_ok {
             ok = true;
             break;
@@ -141,9 +144,13 @@ fn m0_local_small_model_drives_a_real_tool_call() -> Result<()> {
     assert_eq!(v["results"].as_object().unwrap().len(), 1);
     assert!(v["epoch"].as_u64().unwrap() >= 1);
 
-    // 模型给出的参数写进了工作区（不是脚本预设）
+    // 模型给出的参数写进了工作区（不是脚本预设）；容忍小模型偶发的尾随换行
     let written = std::fs::read_to_string(std::path::Path::new(&ws_s).join("a.txt"))?;
-    assert_eq!(written, "hello", "工具应写入模型给出的内容");
+    assert_eq!(
+        written.trim(),
+        "hello",
+        "工具应写入模型给出的内容，实际：{written:?}"
+    );
 
     // 时间线保留模型返回的原始 toolRequest
     let tui = Command::new(bin())

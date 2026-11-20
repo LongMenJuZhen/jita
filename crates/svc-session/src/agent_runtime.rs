@@ -1,8 +1,10 @@
 //! agent 运行时：把 `jita-agent` 的定义、权限、工具、skills 接进 GDK 会话
 //! （文档 15 阶段 D/F）。框架核心不依赖它；这里只做组装。
 
+use jita_agent::config::{AgentConfig, FormatterSpec};
 use jita_agent::definition::{AgentInfo, AgentRegistry};
 use jita_agent::hooks::{Hook, HookBus, HookEvent};
+use jita_agent::instruction::InstructionFile;
 use jita_agent::permission::{PermissionGate, PermissionRequest};
 use jita_agent::tools::{Registry as ToolRegistry, SkillInfo, TodoItem, ToolContext, ToolDescriptor};
 use serde_json::Value;
@@ -54,11 +56,19 @@ pub struct AgentRuntime {
     /// 是否把 hooks 反馈写进会话日志（默认关，避免改变 M0–M5 的 seq）
     pub hooks_to_log: bool,
     pub network: bool,
+    /// 文档 15 阶段 H：config.toml 解析结果与派生态
+    pub config: AgentConfig,
+    pub extra_instructions: Vec<InstructionFile>,
+    pub formatter_specs: Arc<Vec<FormatterSpec>>,
+    pub references: Arc<BTreeMap<String, PathBuf>>,
 }
 
 impl AgentRuntime {
     /// 加载内置 + 自定义 agent / skills；`agent_id` 覆盖默认 agent。
     pub fn new(project: &Path, agent_id: Option<&str>) -> Self {
+        // 文档 15 阶段 H：config.toml（全局 → 项目）驱动内联 agents / 全局权限 /
+        // default_agent / 额外 instructions / skills / formatter / references。
+        let config = AgentConfig::load(project);
         let mut registry = AgentRegistry::builtins();
         let mut roots = jita_agent::default_roots(project);
         if let Some(extra) = std::env::var_os("JITA_AGENT_ROOTS") {
@@ -68,7 +78,22 @@ impl AgentRuntime {
         }
         let _ = registry.load_default(project);
         let _ = registry.load_paths(&roots, None);
-        let skills = jita_agent::skill::discover(&roots).unwrap_or_default();
+        // 内联 agents：disabled 移除，其余覆盖同 id
+        for a in config.inline_agents() {
+            if a.disabled {
+                registry.agents.remove(&a.id);
+            } else {
+                registry.agents.insert(a.id.clone(), a);
+            }
+        }
+        if let Some(id) = &config.default_agent {
+            if registry.get(id).is_some_and(|a| a.is_selectable()) {
+                registry.default_id = id.clone();
+            }
+        }
+        let mut skills = jita_agent::skill::discover(&roots).unwrap_or_default();
+        skills.extend(config.extra_skills(project));
+        skills.sort_by(|a, b| a.id.cmp(&b.id));
         let id = agent_id
             .map(str::to_owned)
             .or_else(|| std::env::var("JITA_AGENT").ok())
@@ -78,12 +103,14 @@ impl AgentRuntime {
         // 文档 15 阶段 G：合并用户在 GUI/CLI 里保存的「总是允许」规则，
         // 重启或新会话后依然生效（对齐 opencode permission/saved.ts）。
         let saved = jita_agent::permission::load_saved(&jita_agent::permission::saved_path());
-        let gate = PermissionGate::with_saved(
-            agent
-                .map(|a| a.permissions.clone())
-                .unwrap_or_else(jita_agent::default_rules),
-            saved,
-        );
+        // 全局 config.permissions 放在 agent 规则之后（last-match wins → 全局强制生效）
+        let mut rules = agent
+            .map(|a| a.permissions.clone())
+            .unwrap_or_else(jita_agent::default_rules);
+        if let Some(global) = &config.permissions {
+            rules.extend(global.clone());
+        }
+        let gate = PermissionGate::with_saved(rules, saved);
         let mut hooks = HookBus::with_defaults();
         let hooks_to_log = std::env::var("JITA_AGENT_HOOKS").is_ok();
         if hooks_to_log {
@@ -100,6 +127,10 @@ impl AgentRuntime {
             hooks: Arc::new(hooks),
             hooks_to_log,
             network: std::env::var("JITA_OFFLINE").is_err(),
+            formatter_specs: Arc::new(config.formatter_specs()),
+            references: Arc::new(config.reference_sources(project)),
+            extra_instructions: config.instruction_files(project),
+            config,
         }
     }
 
@@ -129,6 +160,9 @@ impl AgentRuntime {
             todos: self.todos.clone(),
             skills: self.skills.clone(),
             agents: Arc::new(self.registry.all().into_iter().cloned().collect()),
+            formatters: self.formatter_specs.clone(),
+            references: self.references.clone(),
+            lsp_servers: Arc::new(self.config.lsp_servers()),
             network: self.network,
             output_limit: 50_000,
         }
@@ -140,13 +174,21 @@ impl AgentRuntime {
             .agent()
             .cloned()
             .unwrap_or_else(|| AgentInfo::default_for(&self.agent_id));
-        jita_agent::prompt::system_prompt(&agent, project, &self.descriptors())
+        jita_agent::prompt::system_prompt_with_extra(
+            &agent,
+            project,
+            &self.descriptors(),
+            &self.extra_instructions,
+        )
     }
 
     /// 文档 15 阶段 F：把 agent frontmatter 的模型参数抽出来，供 provider 使用。
     pub fn model_overrides(&self) -> ModelOverrides {
         let Some(a) = self.agent() else {
-            return ModelOverrides::default();
+            return ModelOverrides {
+                model: self.config.model.clone(),
+                ..Default::default()
+            };
         };
         let mut body = a.request_body.clone();
         if let Some(v) = &a.variant {
@@ -154,7 +196,10 @@ impl AgentRuntime {
             body.insert("variant".into(), Value::String(v.clone()));
         }
         ModelOverrides {
-            model: a.model.clone().filter(|s| !s.is_empty()),
+            model: a.model
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.config.model.clone()),
             temperature: a.temperature.map(|v| v as f32),
             top_p: a.top_p.map(|v| v as f32),
             steps: a.steps,

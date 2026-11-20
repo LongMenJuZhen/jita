@@ -6,6 +6,26 @@ use std::path::{Path, PathBuf};
 
 use super::{Tool, ToolContext, ToolResult, arg_opt_str, arg_str, object};
 
+/// 文档 15 阶段 H：写后格式化（对齐 opencode `Formatter.file`）。
+/// `ctx.formatters` 为空时不做事；结果作为 metadata 附加，不改变工具返回值语义。
+fn format_written(paths: &[PathBuf], ctx: &ToolContext) -> serde_json::Value {
+    if ctx.formatters.is_empty() {
+        return serde_json::json!({ "formatted": [] });
+    }
+    let mut outcomes = Vec::new();
+    for path in paths {
+        for o in crate::formatter::format_file(path, &ctx.formatters, &ctx.workspace) {
+            outcomes.push(serde_json::json!({
+                "formatter": o.formatter,
+                "path": o.path,
+                "ok": o.ok,
+                "detail": o.detail,
+            }));
+        }
+    }
+    serde_json::json!({ "formatted": outcomes })
+}
+
 // ---------------------------------------------------------------- read
 
 pub struct ReadTool;
@@ -95,9 +115,13 @@ impl Tool for WriteTool {
             &json!({"path": rel, "content": content, "intent_key": key}),
             &ctx.workspace,
         )?;
+        let mut out = result.clone();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("formatted".into(), format_written(&[dest], ctx));
+        }
         Ok(ToolResult::json(
             format!("write {rel}"),
-            result.clone(),
+            out,
             format!("已写入 {rel}（{} 字节）", content.len()),
         ))
     }
@@ -155,7 +179,11 @@ impl Tool for EditTool {
         std::fs::write(&path, &updated)?;
         Ok(ToolResult::json(
             format!("edit {}", path.display()),
-            json!({ "replacements": count, "path": raw }),
+            json!({
+                "replacements": count,
+                "path": raw,
+                "formatted": format_written(&[path], ctx),
+            }),
             format!("已替换 {count} 处"),
         ))
     }
@@ -280,9 +308,13 @@ impl Tool for PatchTool {
     fn execute(&self, args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
         let patch = arg_str(args, "patch")?;
         let changed = apply_patch(patch, &ctx.workspace)?;
+        let paths: Vec<PathBuf> = changed
+            .iter()
+            .map(|rel| ctx.workspace.join(rel))
+            .collect();
         Ok(ToolResult::json(
             "patch",
-            json!({ "changed": changed }),
+            json!({ "changed": changed, "formatted": format_written(&paths, ctx) }),
             format!("已修改 {} 个文件", changed.len()),
         ))
     }
@@ -584,6 +616,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "hi");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_runs_configured_formatter_and_reports_outcome() {
+        let (mut ctx, dir) = ctx();
+        // 用一个必然存在、行为确定的命令模拟格式化器：追加一行到 .fmt 文件
+        let marker = dir.join("marker.sh");
+        std::fs::write(
+            &marker,
+            "#!/bin/sh\nprintf 'FORMATTED\\n' >> \"$1\"\n",
+        )
+        .unwrap();
+        ctx.formatters = std::sync::Arc::new(vec![crate::config::FormatterSpec {
+            name: "marker".into(),
+            extensions: vec![".fmt".into()],
+            command: vec!["sh".into(), marker.display().to_string(), "$FILE".into()],
+            disabled: false,
+        }]);
+        let reg = super::super::Registry::all();
+        let r = reg
+            .execute(
+                "write",
+                &json!({"path": "a.fmt", "content": "x\n", "intent_key": "call-2"}),
+                &ctx,
+            )
+            .unwrap();
+        // 格式化器命令真的跑过（追加了标记行）
+        let after = std::fs::read_to_string(dir.join("a.fmt")).unwrap();
+        assert!(after.contains("FORMATTED"), "格式化器应就地修改文件：{after:?}");
+        // 结果里带上 formatted outcome
+        assert!(r.structured["formatted"]["formatted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["ok"] == true), "应报告格式化结果：{}", r.structured);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

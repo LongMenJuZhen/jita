@@ -1,6 +1,7 @@
 //! `@` 引用（对齐 opencode `core/reference.ts` / 消息里的 @file、@agent、@skill）。
 
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::definition::AgentRegistry;
@@ -96,8 +97,82 @@ pub fn expand(
     registry: &AgentRegistry,
     skills: &[SkillInfo],
 ) -> Result<String> {
+    expand_with_sources(text, project, registry, skills, &BTreeMap::new())
+}
+
+/// 文档 15 阶段 H：支持 config.references 的命名外部上下文源。
+/// `@<name>/<相对路径>` 从命名源目录里取文件/目录展开；
+/// `@<name>` 展开源目录本身。git 源需先 clone，config 里只保留本地路径。
+pub fn expand_with_sources(
+    text: &str,
+    project: &Path,
+    registry: &AgentRegistry,
+    skills: &[SkillInfo],
+    sources: &BTreeMap<String, PathBuf>,
+) -> Result<String> {
     let mut out = text.to_owned();
-    for r in references(text, project, registry, skills) {
+    // 先处理命名源引用（`@docs/api.md` → 源目录下的文件）
+    for token in parse(text) {
+        let Some((name, rel)) = token.split_once('/') else {
+            // 纯 `@name`：若命中命名源，按目录展开
+            if let Some(base) = sources.get(&token) {
+                let needle = format!("@{token}");
+                let mut files = Vec::new();
+                if let Ok(entries) = std::fs::read_dir(base) {
+                    for e in entries.flatten() {
+                        files.push(e.file_name().to_string_lossy().to_string());
+                        if files.len() >= 100 {
+                            break;
+                        }
+                    }
+                }
+                files.sort();
+                let replacement = format!(
+                    "<reference name=\"{name_dir}\" path=\"{path}\">\n{files}\n</reference>",
+                    name_dir = token,
+                    path = base.display(),
+                    files = files.join("\n")
+                );
+                out = out.replacen(&needle, &replacement, 1);
+            }
+            continue;
+        };
+        let Some(base) = sources.get(name) else { continue };
+        let path = base.join(rel);
+        let needle = format!("@{token}");
+        let replacement = if path.is_file() {
+            let content: String = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .chars()
+                .take(20_000)
+                .collect();
+            format!("<file path=\"{}\">\n{}\n</file>", path.display(), content)
+        } else if path.is_dir() {
+            let mut files = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                for e in entries.flatten() {
+                    files.push(e.file_name().to_string_lossy().to_string());
+                    if files.len() >= 100 {
+                        break;
+                    }
+                }
+            }
+            files.sort();
+            format!(
+                "<directory path=\"{}\">\n{}\n</directory>",
+                path.display(),
+                files.join("\n")
+            )
+        } else {
+            needle.clone()
+        };
+        if replacement != needle {
+            out = out.replacen(&needle, &replacement, 1);
+        }
+    }
+    // 再处理常规 @file/@dir/@agent/@skill（基于已替换过命名源的文本）
+    let rewritten = out.clone();
+    for r in references(&rewritten, project, registry, skills) {
         let needle = format!("@{}", r.token);
         let replacement = match r.kind {
             ReferenceKind::File(path) => {
@@ -182,6 +257,28 @@ mod tests {
         assert!(out.contains("<directory path=\"src\">"));
         assert!(out.contains("[agent:general"));
         assert!(out.contains("<skill name=\"review\">"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expand_with_named_reference_sources() {
+        let root = std::env::temp_dir().join(format!("jita-ref-src-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("vendor/docs")).unwrap();
+        std::fs::write(root.join("vendor/docs/api.md"), "API SENTINEL").unwrap();
+        let reg = AgentRegistry::builtins();
+        let mut sources = BTreeMap::new();
+        sources.insert("docs".to_owned(), root.join("vendor/docs"));
+        let out = expand_with_sources(
+            "See @docs/api.md and the @docs index",
+            &root,
+            &reg,
+            &[],
+            &sources,
+        )
+        .unwrap();
+        assert!(out.contains("API SENTINEL"), "命名源文件应展开：{out}");
+        assert!(out.contains("<reference name=\"docs\""), "命名源目录应展开：{out}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

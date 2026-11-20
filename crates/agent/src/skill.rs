@@ -22,40 +22,47 @@ pub fn load_skill(id: &str, content: &str, path: PathBuf) -> Result<SkillInfo> {
     })
 }
 
+/// 把单个目录当作 skill 根目录发现（`<dir>/<name>/SKILL.md` 或 `<dir>/<name>.md`）。
+pub fn discover_from(dir: &PathBuf) -> Result<Vec<SkillInfo>> {
+    let mut out = Vec::new();
+    if !dir.exists() {
+        return Ok(out);
+    }
+    for entry in walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let is_skill_md = path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md");
+        let id = if is_skill_md {
+            path.parent()
+                .and_then(|p| p.strip_prefix(dir).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        } else {
+            path.strip_prefix(dir)
+                .unwrap_or(path)
+                .with_extension("")
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let content = std::fs::read_to_string(path)?;
+        out.push(load_skill(&id, &content, path.to_path_buf())?);
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
 pub fn discover(roots: &[PathBuf]) -> Result<Vec<SkillInfo>> {
     let mut out = Vec::new();
     for root in roots {
-        let dir = root.join("skill");
-        if !dir.exists() {
-            continue;
-        }
-        for entry in walkdir::WalkDir::new(&dir)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let is_skill_md = path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md");
-            let id = if is_skill_md {
-                path.parent()
-                    .and_then(|p| p.strip_prefix(&dir).ok())
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default()
-            } else {
-                path.strip_prefix(&dir)
-                    .unwrap_or(path)
-                    .with_extension("")
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            };
-            if id.is_empty() {
-                continue;
-            }
-            let content = std::fs::read_to_string(path)?;
-            out.push(load_skill(&id, &content, path.to_path_buf())?);
-        }
+        out.extend(discover_from(&root.join("skill"))?);
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)

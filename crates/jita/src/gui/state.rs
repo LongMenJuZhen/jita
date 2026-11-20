@@ -104,9 +104,31 @@ impl State {
             .map(|s| NodeHandle::new(dir.clone()).timeline(s))
             .unwrap_or_default();
         settings.status.clear();
+        // 文档 15 阶段 H：config.toml 的内联 agents/全局权限/default_agent，
+        // 与 CLI（`agent_cli::load`）和运行时（`AgentRuntime`）保持一致。
+        let cfg = jita_agent::config::AgentConfig::load(
+            &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+        );
         let mut agent_registry = AgentRegistry::builtins();
         let project = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let _ = agent_registry.load_default(&project);
+        for a in cfg.inline_agents() {
+            if a.disabled {
+                agent_registry.agents.remove(&a.id);
+            } else {
+                agent_registry.agents.insert(a.id.clone(), a);
+            }
+        }
+        if let Some(id) = &cfg.default_agent {
+            if agent_registry.get(id).is_some_and(|a| a.is_selectable()) {
+                agent_registry.default_id = id.clone();
+            }
+        }
+        if let Some(global) = &cfg.permissions {
+            for a in agent_registry.agents.values_mut() {
+                a.permissions.extend(global.clone());
+            }
+        }
         let default_agent_id = agent_registry.default_id.clone();
         Self {
             node: NodeHandle::new(dir),
@@ -691,7 +713,9 @@ fn submit(state: &mut State) -> Task<Message> {
         return Task::none();
     }
     let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    // `/` 命令：内置动作 + 自定义命令（文档 15 的 command 模块）
+    // 文档 15 阶段 H：config.toml 的内联命令 / 命名引用源
+    let agent_config = jita_agent::config::AgentConfig::load(&project);
+    // `/` 命令：内置动作 + 文件命令 + config 内联命令（内联优先）
     if let Some(rest) = task.strip_prefix('/') {
         let mut parts = rest.splitn(2, char::is_whitespace);
         let name = parts.next().unwrap_or("").trim().to_owned();
@@ -703,7 +727,12 @@ fn submit(state: &mut State) -> Task<Message> {
             "settings" | "config" => return update(state, Message::OpenSettings),
             _ => {
                 let roots = jita_agent::default_roots(&project);
-                let commands = jita_agent::command::discover(&roots).unwrap_or_default();
+                let mut commands = jita_agent::command::discover(&roots).unwrap_or_default();
+                // 文档 15 阶段 H：config.toml 的内联命令覆盖同名文件命令
+                for c in agent_config.inline_commands() {
+                    commands.retain(|x| x.name != c.name);
+                    commands.push(c);
+                }
                 match commands.iter().find(|c| c.name == name) {
                     Some(cmd) => match jita_agent::command::render(cmd, &arguments, &project) {
                         Ok(rendered) => task = rendered,
@@ -727,11 +756,16 @@ fn submit(state: &mut State) -> Task<Message> {
         state.agent_id = id;
         state.notice = Some(format!("本轮由子 agent「{name}」处理"));
     }
-    // `@file` / `@dir` / `@agent` / `@skill` 展开（文档 15 的 reference 模块）
+    // `@file` / `@dir` / `@agent` / `@skill` / `@<命名源>` 展开（文档 15 阶段 H）
     let no_skills: Vec<jita_agent::tools::SkillInfo> = Vec::new();
-    if let Ok(expanded) =
-        jita_agent::reference::expand(&task, &project, &state.agent_registry, &no_skills)
-    {
+    let sources = agent_config.reference_sources(&project);
+    if let Ok(expanded) = jita_agent::reference::expand_with_sources(
+        &task,
+        &project,
+        &state.agent_registry,
+        &no_skills,
+        &sources,
+    ) {
         task = expanded;
     }
     if state.selected.is_none() {
