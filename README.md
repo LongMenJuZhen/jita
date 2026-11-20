@@ -19,7 +19,8 @@ cargo run -- agent list                        # 内置/自定义 agent、权限
 cargo run -- agent permission list             # 权限规则与待批准请求（allow/deny/reply）
 cargo run -- agent subtask list --dir DIR      # task 工具登记的子任务（run 可真实起子会话）
 cargo run -- agent title --session S --dir DIR --model   # 用真实模型生成会话标题
-cargo run -- agent config                                  # 打印 config.toml 解析结果（内联 agents/命令/权限/格式化/LSP）
+cargo run -- agent config                                  # config.toml 解析结果 + 实际生效的 instructions
+JITA_INSTRUCTION_CLAUDE=0 cargo run -- agent config       # 关闭 CLAUDE.md 回退（只用 AGENTS.md）
 cargo build -p jita --no-default-features   # 无图形依赖的构建（服务器 / 容器）
 ```
 
@@ -27,6 +28,10 @@ cargo build -p jita --no-default-features   # 无图形依赖的构建（服务�
 打开「凭据」页可视化配置（保存到 `~/.config/jita/provider.toml`，权限 0600，
 不经 Cloudflare；环境变量优先）。本地 Ollama 一键预设（qwen3.5）。没配端点
 时 agent 跑确定性脚本循环（不需要模型，适合先跑通 / 故障注入测试）。
+
+instructions：逐级发现 `AGENTS.md`（同目录优先于 `CLAUDE.md`，后者为回退）、
+全局 `~/.config/jita/AGENTS.md`（缺失时回退 `~/.claude/CLAUDE.md`）；
+`jita agent config` 的 `discovered_instructions` 列出实际生效的文件。
 
 agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 `.jita/config.toml`
 合并，支持内联 agents/命令、额外 instructions/skills/references、全局权限、default_agent、

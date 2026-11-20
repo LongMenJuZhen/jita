@@ -17,7 +17,7 @@
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
 | 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` | `tools::meta` |
 | 工具（其它） | `image-generate`、`video-generate`、`mcp-resource`、`mcp-events`、`opencode`、`codemode` | `tools::media` / `tools::meta` / `tools::codemode` |
-| 系统提示 | 环境信息 + instructions（`AGENTS.md`/`CLAUDE.md`/`instruction` 配置 + config.instructions 路径/glob/URL） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction` / `config` |
+| 系统提示 | 环境信息 + instructions（`AGENTS.md` 优先、`CLAUDE.md` 回退、全局 `~/.claude/CLAUDE.md` 回退、`instruction` 配置 + config.instructions 路径/glob/URL、global 先渲染） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction`（`prefer_agents`/`discover_with_home`） / `config` |
 | 上下文 | compaction（压缩，含运行时自动压缩 auto/buffer/keep/background）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` / `CompactionSettings` / `compact_view`；`ProviderInference::infer` 请求边界折叠 |
 | 命令 | `/command` markdown：`description`、`agent`、`model`、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`!`shell`、@file；config.commands 内联定义 | `command` + `config::inline_commands`（GUI/CLI 合并） |
 | skills | `SKILL.md`（`name`、`description`）、`skill://` URI、`skill` 权限 | `skill` |
@@ -75,6 +75,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
    file/command/model）的域化总线，`register`/`has`/`fire` 按域分发，GDK 的
    SessionCreated/MessageUpdated/PermissionReplied/FileEdited/CommandExecuted/ShellEnv
    与 provider 的 ModelRequest/ModelResponse/Compacted 全部真实触发。
+10. **J instruction 发现语义对齐**：`core/instruction-discovery.ts` 的
+   `preferAgents`（同目录有 AGENTS.md 就不读 CLAUDE.md）、`filenames`（claude 开关）、
+   全局 `~/.claude/CLAUDE.md` 回退、global→nearest→farthest 渲染顺序；
+   `jita agent config` 的 `discovered_instructions` 让实际生效文件可见。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -93,7 +97,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–I）
+## 6. 实现状态与证据（阶段 A–J）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -114,7 +118,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 额外 instructions / 命名引用源展开 | `cargo test -p jita-agent prompt::tests` / `reference::tests`（config instructions 注入 system prompt、`@<name>/<path>` 展开） |
 | 域化 hooks（8 域 15 事件、域过滤注册、运行时触发） | `cargo test -p jita-agent hooks::tests`（5 项）、`cargo test -p jita-session agent_runtime::tests::runtime_hook_bus_covers_all_eight_domains`（1 项）；真窗口截图 `docs/story-shots/27` |
 | 运行时自动压缩（provider 请求边界折叠、脚本零回归、config/环境变量驱动） | `cargo test -p jita-agent session::tests`（6 项）、`cargo test -p jita-session provider::tests::compact_request_messages_folds_only_when_enabled`、`cargo test -p jita --test agent_compaction`（5 项端到端：脚本默认/脚本开启不折叠回归防护/provider 请求含 `<compaction>`/默认不压缩/config.toml 驱动） |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **191 passed / 0 failed**（`verify-milestones.sh all` exit=0，243 ok） |
+| instruction 发现语义（AGENTS.md 优先 / CLAUDE.md 回退 / 全局 `~/.claude/CLAUDE.md` 回退 / global 先 / claude 开关） | `cargo test -p jita-agent instruction::tests`（3 项：回退不重复、全局回退与顺序、claude 开关）、`cargo test -p jita --test instruction_cli`（2 项端到端：`jita agent config` 的 `discovered_instructions` 在真实命令里体现语义）；真窗口冒烟截图 `docs/story-shots/28` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **195 passed / 0 failed**（`verify-milestones.sh all` exit=0，249 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -138,4 +143,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - **阶段 I**：`JITA_AGENT_HOOKS=1`（域化 hooks 全开）跑脚本会话，时间线逐工具渲染
   `hooks · [hook] tool.before / tool.after` 反馈行 + 「任务已结束」，确认改了
   `call`/`apply_effects`/`run_gdk` 核心路径后不死循环、会话正常收尾。截图 `docs/story-shots/27`。
+- **阶段 J**：instruction 语义改动后 GUI 冒烟——窗口正常启动、状态带 `Build ⌘⇧A`、
+  空状态「让 agent 做点什么」正常渲染，确认后端 instruction 变更不影响 GUI。
+  截图 `docs/story-shots/28`（instruction 回退的命令级证据见 `instruction_cli` 测试）。
 - 步骤与断言见 `docs/desktop-story-report.md`。

@@ -130,9 +130,25 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | --- | --- | --- | --- |
 | I1 域化 hooks 会话回归 | `Ctrl+N` 建会话 → composer 输入 `write files now` → `Return` | 时间线渲染 6 个 `write_file gdk-step-N.txt → 11 bytes` 工具行，每个后紧跟 `hooks · [hook] tool.before write_file · [hook] tool.after write_file (65 chars)` 反馈行，末尾「任务已结束」；确认改了 `call`/`apply_effects`/`run_gdk` 核心路径后**不死循环**、会话正常收尾 | `27-domain-hooks-session.png` |
 
-补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（5 项，域过滤注册/8 域映射）、`cargo test -p jita-session`（8 项，含 `runtime_hook_bus_covers_all_eight_domains`、`compact_request_messages_folds_only_when_enabled`）、`cargo test -p jita --test agent_compaction`（5 项端到端，含「脚本模式即使开启压缩也绝不折叠」的死循环回归防护、provider 请求 `<compaction>` 折叠可见证据）、`cargo test --workspace` 191/0、`verify-milestones.sh all` exit=0（243 ok）。
+补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（5 项，域过滤注册/8 域映射）、`cargo test -p jita-session`（8 项，含 `runtime_hook_bus_covers_all_eight_domains`、`compact_request_messages_folds_only_when_enabled`）、`cargo test -p jita --test agent_compaction`（5 项端到端，含「脚本模式即使开启压缩也绝不折叠」的死循环回归防护、provider 请求 `<compaction>` 折叠可见证据）、`cargo test --workspace`（阶段 I 提交时 191/0；阶段 J 后 195/0）、`verify-milestones.sh all` exit=0（阶段 I 243 ok；阶段 J 249 ok）。
 
 > 备注：阶段 I 开发中曾在 `SessionLoader::load()` 折叠历史导致脚本推理的
 > tool_request 计数永远变小而死循环；已把自动压缩移到 `ProviderInference::infer`
 > 的请求边界（脚本模式完全不折叠）。上面的 I1 与 `scripted_mode_never_folds_even_when_compaction_enabled`
 > 是该回归的防护证据。
+
+
+## agent 阶段 J 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-j-gui-home`）。截图见 `docs/story-shots/28`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| J1 GUI 冒烟回归 | `launch_app` → `focus_window` → `screenshot` | 窗口正常启动、状态带 `Build ⌘⇧A`、空状态「让 agent 做点什么 / 还没有会话」、三个入口按钮正常渲染；确认阶段 J 的 instruction 发现语义改动（`instruction.rs` / `agent_cli.rs`）不影响 GUI | `28-instruction-gui-smoke.png` |
+
+instruction 回退语义的命令级可见证据（真实 `jita agent config` 输出 `discovered_instructions`）：
+- 同目录同时有 `AGENTS.md` 与 `CLAUDE.md` 时只列 `AGENTS.md`（`preferAgents`）；
+- 删掉 `AGENTS.md` 后回退列出 `CLAUDE.md`，`JITA_INSTRUCTION_CLAUDE=0` 时不再列；
+- 全局 `~/.claude/CLAUDE.md` 在 `~/.config/jita/AGENTS.md` 缺失时回退生效，且排在 project instruction 之前。
+
+补充可见证据（已通过）：`cargo test -p jita-agent instruction::tests`（3 项）、`cargo test -p jita --test instruction_cli`（2 项端到端）、`cargo test --workspace` 195/0、`verify-milestones.sh all` exit=0（249 ok）。

@@ -308,6 +308,12 @@ pub fn run(command: AgentCommand) -> Result<()> {
             let agent_ids: Vec<&String> = cfg.agents.keys().collect();
             let command_ids: Vec<&String> = cfg.commands.keys().collect();
             let reference_ids: Vec<&String> = cfg.references.keys().collect();
+            // 文档 15 阶段 J：展示实际生效的 instructions（AGENTS.md 优先、
+            // CLAUDE.md 回退、全局 ~/.claude/CLAUDE.md 回退），作为可见证据。
+            let discovered: Vec<String> = jita_agent::instruction::discover(&project)
+                .iter()
+                .map(|f| f.path.display().to_string())
+                .collect();
             println!(
                 "{}",
                 json!({
@@ -319,6 +325,7 @@ pub fn run(command: AgentCommand) -> Result<()> {
                     "inline_agents": agent_ids,
                     "inline_commands": command_ids,
                     "instructions": cfg.instructions,
+                    "discovered_instructions": discovered,
                     "skills": cfg.skills,
                     "references": reference_ids,
                     "formatter_enabled": cfg.formatter.as_ref().map(|f| f.enabled).unwrap_or(true),
