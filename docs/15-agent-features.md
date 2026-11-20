@@ -18,13 +18,13 @@
 | 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` | `tools::meta` |
 | 工具（其它） | `image-generate`、`video-generate`、`mcp-resource`、`mcp-events`、`opencode`、`codemode` | `tools::media` / `tools::meta` / `tools::codemode` |
 | 系统提示 | 环境信息 + instructions（`AGENTS.md`/`CLAUDE.md`/`instruction` 配置 + config.instructions 路径/glob/URL） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction` / `config` |
-| 上下文 | compaction（压缩）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` |
+| 上下文 | compaction（压缩，含运行时自动压缩 auto/buffer/keep/background）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` / `CompactionSettings` / `compact_view`；`ProviderInference::infer` 请求边界折叠 |
 | 命令 | `/command` markdown：`description`、`agent`、`model`、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`!`shell`、@file；config.commands 内联定义 | `command` + `config::inline_commands`（GUI/CLI 合并） |
 | skills | `SKILL.md`（`name`、`description`）、`skill://` URI、`skill` 权限 | `skill` |
 | 引用 | `@file`、`@dir`、`@agent`、`@skill` 展开；config.references 命名 local/git 外部上下文源 | `reference::expand` / `expand_with_sources` / `config::reference_sources` |
 | todo | 会话内待办列表（pending/in_progress/completed/cancelled） | `todo` |
 | MCP | MCP servers → 工具与资源 | `mcp` |
-| hooks | `tool.execute.before/after`、permission、compaction、title | `hooks` |
+| hooks | `tool.execute.before/after`、permission、compaction、title；`session`/`tool`/`permission`/`shell`/`aisdk` 等域与域过滤注册 | `hooks`（8 域 15 事件，`HookDomain`/`register`/`has`/`fire`）+ GDK/provider 运行时触发 |
 | 模型 | agent 级 `model`/`variant`/`temperature`/`top_p`、`request` headers/body | `definition` + `jita-session::provider` |
 | 输出 | 截断、metadata、diff | `tools::ToolResult` |
 | 写后格式化 | `formatter.ts` 内置表（rustfmt/gofmt/prettier/clang-format/black/shfmt…），按扩展名匹配 + 可执行文件探测 + `$FILE` 模板，写后自动跑 | `formatter`（内置 11 个）+ `tools::fs` 的 `format_written`，由 `config.formatter` 覆盖 |
@@ -68,6 +68,13 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
    instructions/skills/references、全局 permissions、default_agent/model）；写后格式化
    formatter（内置表 + 自定义）；stdio LSP 诊断客户端 + `lsp-diagnostics` 工具；
    `jita agent config` 可见入口；CLI/GUI/运行时全部接线，对照表第 1 节全部条目坐实。
+9. **I 运行时自动压缩与域化 hooks**：`config.compaction`（auto/max_chars/buffer/keep/
+   background）驱动运行时自动压缩——只在 `ProviderInference::infer` 的「发给模型请求」
+   边界折叠，日志/状态机语义不变；脚本模式（依赖 conversation 计数推进）完全不折叠、
+   零回归不死循环。hooks 升级为 8 域 15 事件（session/message/permission/tool/shell/
+   file/command/model）的域化总线，`register`/`has`/`fire` 按域分发，GDK 的
+   SessionCreated/MessageUpdated/PermissionReplied/FileEdited/CommandExecuted/ShellEnv
+   与 provider 的 ModelRequest/ModelResponse/Compacted 全部真实触发。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -79,11 +86,14 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   （rust-analyzer/gopls/tsserver…）需要用户本机安装并在 `config.lsp` 声明；未配置时明确报错。
 - formatter：内置表按扩展名探测可执行文件，机器上没装对应格式化器就跳过（不静默改文件）。
 - config.references 的 `git` 源只保留解析，不做 clone（需网络 + 凭据）；`local` 源完整可用。
-- config 的声明式字段（`watcher`/`plugins`/`mcp`/`compaction`/`worktree`/`warming`/
+- config 的声明式字段（`watcher`/`plugins`/`mcp`/`worktree`/`warming`/
   `websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`）保留解析，不假装接线：
   它们要么需要外部服务，要么与 jita「日志即真相 + 单机离线」的架构不同。
+- 自动压缩是 **opt-in**（`auto` 默认 false，可 `JITA_COMPACT_AUTO=1` 或 config 开启）：
+  压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
+  这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–H）
+## 6. 实现状态与证据（阶段 A–I）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -102,7 +112,9 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 写后格式化（写/编辑/补丁后按扩展名跑格式化器） | `cargo test -p jita-agent formatter::tests`（3 项）、`tools::fs::tests::write_runs_configured_formatter_and_reports_outcome`、真实会话端到端 `agent_config::write_after_format_…` |
 | LSP 诊断（stdio Content-Length 帧、initialize→didOpen→publishDiagnostics、agent 工具） | `cargo test -p jita-agent lsp::tests`（5 项，含 mock LSP server 全流程 + `lsp-diagnostics` 经 Registry 调用） |
 | 额外 instructions / 命名引用源展开 | `cargo test -p jita-agent prompt::tests` / `reference::tests`（config instructions 注入 system prompt、`@<name>/<path>` 展开） |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **178 passed / 0 failed**（`verify-milestones.sh all` 全绿） |
+| 域化 hooks（8 域 15 事件、域过滤注册、运行时触发） | `cargo test -p jita-agent hooks::tests`（5 项）、`cargo test -p jita-session agent_runtime::tests::runtime_hook_bus_covers_all_eight_domains`（1 项）；真窗口截图 `docs/story-shots/27` |
+| 运行时自动压缩（provider 请求边界折叠、脚本零回归、config/环境变量驱动） | `cargo test -p jita-agent session::tests`（6 项）、`cargo test -p jita-session provider::tests::compact_request_messages_folds_only_when_enabled`、`cargo test -p jita --test agent_compaction`（5 项端到端：脚本默认/脚本开启不折叠回归防护/provider 请求含 `<compaction>`/默认不压缩/config.toml 驱动） |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **191 passed / 0 failed**（`verify-milestones.sh all` exit=0，243 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -123,4 +135,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   `permission` 变成 `INTENT`/`RESULT`（`tool_calls=1`）——批准闭环可见。截图 `docs/story-shots/22`–`23`。
 - **阶段 H**：`config.toml` 驱动的内联 agent 出现在「选择 agent」浮层、内联命令 `/ship` 在
   composer 渲染模板后下发、写后格式化在真实会话生效。截图 `docs/story-shots/24`–`26`。
+- **阶段 I**：`JITA_AGENT_HOOKS=1`（域化 hooks 全开）跑脚本会话，时间线逐工具渲染
+  `hooks · [hook] tool.before / tool.after` 反馈行 + 「任务已结束」，确认改了
+  `call`/`apply_effects`/`run_gdk` 核心路径后不死循环、会话正常收尾。截图 `docs/story-shots/27`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

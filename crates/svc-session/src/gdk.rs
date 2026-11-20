@@ -87,6 +87,10 @@ pub struct HarnessRuntime {
 impl SessionLoader<HarnessSession> for HarnessRuntime {
     async fn load(&self, session_id: &str) -> Result<HarnessSession> {
         // GDK 状态机每步都 load 一次；用内存镜像 + 增量解析避免 O(n²)。
+        // 注意：这里必须返回完整历史——状态机的 ScriptedInference / 恢复逻辑
+        // 依赖 conversation 里的 tool_request 计数推进步骤，不能在此折叠。
+        // 自动压缩放在 provider 请求边界（ProviderInference::infer），
+        // 只影响「发给模型的 messages」，不动状态机语义（文档 15 阶段 I）。
         let messages = {
             let log = self.log.lock().unwrap();
             let mut cache = self.cache.lock().unwrap();
@@ -125,6 +129,13 @@ impl EffectHandler<HarnessSession, ConversationEffect> for HarnessRuntime {
                         Role::Assistant => RecordKind::AssistantMessage,
                     };
                     log.append(kind, serde_json::to_value(message)?, |_| {})?;
+                    // 文档 15 阶段 I：域化 hooks（message 域）
+                    self.agent.fire_hook(&HookEvent::MessageUpdated {
+                        role: match message.role {
+                            Role::User => "user".into(),
+                            Role::Assistant => "assistant".into(),
+                        },
+                    });
                 }
                 // M0 的脚本循环只产生 AppendMessage；其余变体必须显式报错，
                 // 不能静默丢掉状态。
@@ -421,6 +432,31 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             name: tool_name.to_owned(),
             output_len: out.to_string().len(),
         }));
+        // 文档 15 阶段 I：域化 hooks（file / command / shell 域）。
+        // DefaultHook 对这些事件不产生反馈，故默认不改变落盘记录；
+        // hooks_to_log 时自定义 hook 的反馈会随 Compacted 一起可见。
+        match tool_name {
+            "write" | "write_file" | "edit" | "patch" => {
+                let path = args
+                    .get("path")
+                    .or_else(|| args.get("filePath"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("*");
+                hook_feedback.extend(self.runtime.agent.fire_hook(&HookEvent::FileEdited {
+                    path: path.to_owned(),
+                }));
+            }
+            "shell" | "bash" => {
+                hook_feedback.extend(self.runtime.agent.fire_hook(&HookEvent::ShellEnv {
+                    command: command.clone(),
+                    cwd: self.runtime.workspace.display().to_string(),
+                }));
+            }
+            _ => {}
+        }
+        hook_feedback.extend(self.runtime.agent.fire_hook(&HookEvent::CommandExecuted {
+            name: tool_name.to_owned(),
+        }));
         if self.runtime.agent.hooks_to_log && !hook_feedback.is_empty() {
             let mut log = self.runtime.log.lock().unwrap();
             log.append(
@@ -597,7 +633,15 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         pcfg.top_p = ov.top_p;
         pcfg.request_headers = ov.headers.clone();
         pcfg.request_body = ov.body.clone();
-        Arc::new(crate::provider::ProviderInference::new(&pcfg, eff_steps)?)
+        // 文档 15 阶段 I：把域化 hooks（model 域）与运行时自动压缩
+        // 一起接进真实模型推理（只在请求边界折叠，不动会话日志）。
+        let mut pi = crate::provider::ProviderInference::with_hooks(
+            &pcfg,
+            eff_steps,
+            Some(agent_runtime.hooks.clone()),
+        )?;
+        pi.compaction = agent_runtime.compaction.clone();
+        Arc::new(pi)
     } else {
         Arc::new(ScriptedInference {
             steps: eff_steps,
@@ -606,6 +650,10 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     };
     let steps = vec![Step::Operation(tool_op), Step::Inference(infer)];
 
+    // 文档 15 阶段 I：域化 hooks（session 域，会话创建）
+    agent_runtime.fire_hook(&HookEvent::SessionCreated {
+        session_id: cfg.session_id.clone(),
+    });
     let cancel = CancellationToken::new();
     let machine = StateMachine::new(steps, cancel.clone());
     let (tx, _rx) = mpsc::unbounded_channel();

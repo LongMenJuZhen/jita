@@ -106,7 +106,7 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | G2 点「总是允许」 | `mouse_click` 第一张卡片的按钮 | notice「已保存「总是允许 write gdk-step-0.txt」· 重跑任务即放行」；`~/.config/jita/permission.json` 落盘一条 `{action: write, resource: gdk-step-0.txt, effect: allow}` | `23-permission-always-saved.png` |
 | G3 批准闭环生效 | 同 HOME 新会话 `s2` 跑 `dev agent-run --steps 1` | 日志从 `permission` 记录变为 `INTENT`/`RESULT`（`tool_calls=1`），即规则被 `AgentRuntime` 加载后放行写工具 | 命令输出（非截图） |
 
-补充可见证据（已通过）：`cargo test -p jita --test agent_runtime`（11 项，含完整「ask → always reply → 重跑放行」端到端、`subtask run` 真实子会话、`--model` 走 mock LLM 端点）、`cargo test -p jita --test permission_gui`（GUI 按钮落盘）、`cargo test --workspace`（阶段 G 提交时 159/0；阶段 H 后 178/0）。
+补充可见证据（已通过）：`cargo test -p jita --test agent_runtime`（11 项，含完整「ask → always reply → 重跑放行」端到端、`subtask run` 真实子会话、`--model` 走 mock LLM 端点）、`cargo test -p jita --test permission_gui`（GUI 按钮落盘）、`cargo test --workspace`（阶段 G 提交时 159/0；阶段 H 后 178/0；阶段 I 后 191/0）。
 
 
 ## agent 阶段 H 的真窗口验收（已完成）
@@ -120,3 +120,19 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | H3 写后格式化生效 | （同一会话的脚本循环） | 工作区每个 `gdk-step-N.txt` 追加了 `FORMATTED` 行；ToolResult 里带 `formatted` outcome（`formatter=marker, ok=true`）；`hlog` 原始记录含渲染后的 `Ship the release: v1` | 命令输出 / `dev tui` / `dev replay`（`chain_valid=true`、`final_seq=25`） |
 
 补充可见证据（已通过）：`cargo test -p jita --test agent_config`（4 项端到端：`config` 命令、list/show/tools 接线、项目级合并、真实会话写后格式化）、`cargo test -p jita --test config_gui`（GUI `State::new()` 应用内联 agents）、`cargo test -p jita-agent`（63 项，含 `config::tests` 3、`formatter::tests` 3、`lsp::tests` 5、`reference`/`prompt`/`fs` 各 1）、`cargo test --workspace` 178/0。
+
+
+## agent 阶段 I 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-i-gui-home`，启动时 `JITA_AGENT_HOOKS=1` 打开域化 hooks 反馈落盘）。截图见 `docs/story-shots/27`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| I1 域化 hooks 会话回归 | `Ctrl+N` 建会话 → composer 输入 `write files now` → `Return` | 时间线渲染 6 个 `write_file gdk-step-N.txt → 11 bytes` 工具行，每个后紧跟 `hooks · [hook] tool.before write_file · [hook] tool.after write_file (65 chars)` 反馈行，末尾「任务已结束」；确认改了 `call`/`apply_effects`/`run_gdk` 核心路径后**不死循环**、会话正常收尾 | `27-domain-hooks-session.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（5 项，域过滤注册/8 域映射）、`cargo test -p jita-session`（8 项，含 `runtime_hook_bus_covers_all_eight_domains`、`compact_request_messages_folds_only_when_enabled`）、`cargo test -p jita --test agent_compaction`（5 项端到端，含「脚本模式即使开启压缩也绝不折叠」的死循环回归防护、provider 请求 `<compaction>` 折叠可见证据）、`cargo test --workspace` 191/0、`verify-milestones.sh all` exit=0（243 ok）。
+
+> 备注：阶段 I 开发中曾在 `SessionLoader::load()` 折叠历史导致脚本推理的
+> tool_request 计数永远变小而死循环；已把自动压缩移到 `ProviderInference::infer`
+> 的请求边界（脚本模式完全不折叠）。上面的 I1 与 `scripted_mode_never_folds_even_when_compaction_enabled`
+> 是该回归的防护证据。

@@ -395,6 +395,12 @@ impl AgentConfig {
         out
     }
 
+    /// 文档 15 阶段 I：config.compaction 的运行时自动压缩设置
+    /// （auto/max_chars/buffer/keep/background），支持 JITA_COMPACT_* 环境变量覆盖。
+    pub fn compaction_settings(&self) -> crate::session::CompactionSettings {
+        crate::session::CompactionSettings::from_value(self.compaction.as_ref()).with_env()
+    }
+
     /// 文档 15 阶段 H：config.lsp 声明的外部语言服务器。
     pub fn lsp_servers(&self) -> Vec<crate::lsp::LspServer> {
         self.lsp

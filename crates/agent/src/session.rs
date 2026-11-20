@@ -3,8 +3,106 @@
 //! 有模型时由 jita-session 调用模型，结果写回会话日志。
 
 use crate::definition::builtin_prompt;
+use serde_json::Value;
 
 pub const COMPACTION_MARKER: &str = "<compaction>";
+
+/// 文档 15 阶段 I：运行时自动压缩设置（对齐 opencode
+/// `SessionCompaction.Settings{auto, buffer, keep, background}`）。
+/// `auto` 默认关闭（opt-in），保证既有 M0–M5 门槛的会话记录逐字节不变；
+/// 开启后 `load()` 把超出阈值的早期消息折叠成一条摘要，日志仍是唯一真相。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactionSettings {
+    /// 是否启用自动压缩
+    pub auto: bool,
+    /// 触发阈值（当前上下文序列化后的字符数）
+    pub max_chars: usize,
+    /// 摘要保留的字符预算（buffer = 给后续回合留出的余量）
+    pub max_summary_chars: usize,
+    /// 尾部保留原文的消息条数
+    pub keep: usize,
+    /// 是否允许后台预计算（声明式：jita 同步折叠，不做后台协程）
+    pub background: bool,
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self {
+            auto: false,
+            max_chars: 80_000,
+            max_summary_chars: 8_000,
+            keep: 6,
+            background: false,
+        }
+    }
+}
+
+impl CompactionSettings {
+    /// 从 `config.compaction` 的 JSON 值解析；支持
+    /// `{ auto, max_chars, buffer, keep, background }` 与布尔简写。
+    pub fn from_value(value: Option<&Value>) -> Self {
+        let mut s = Self::default();
+        match value {
+            Some(Value::Bool(b)) => s.auto = *b,
+            Some(Value::Object(m)) => {
+                if let Some(v) = m.get("auto").and_then(Value::as_bool) {
+                    s.auto = v;
+                }
+                if let Some(v) = m.get("max_chars").and_then(Value::as_u64) {
+                    s.max_chars = v as usize;
+                }
+                if let Some(v) = m.get("buffer").and_then(Value::as_u64) {
+                    s.max_summary_chars = v as usize;
+                }
+                if let Some(v) = m.get("keep").and_then(Value::as_u64) {
+                    s.keep = v as usize;
+                }
+                if let Some(v) = m.get("background").and_then(Value::as_bool) {
+                    s.background = v;
+                }
+            }
+            _ => {}
+        }
+        s
+    }
+
+    /// 环境变量覆盖，便于验收脚本临时开启（`JITA_COMPACT_AUTO` 等）。
+    pub fn with_env(mut self) -> Self {
+        if let Ok(v) = std::env::var("JITA_COMPACT_AUTO") {
+            self.auto = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(v) = std::env::var("JITA_COMPACT_MAX_CHARS") {
+            if let Ok(n) = v.parse::<usize>() {
+                self.max_chars = n;
+            }
+        }
+        if let Ok(v) = std::env::var("JITA_COMPACT_KEEP") {
+            if let Ok(n) = v.parse::<usize>() {
+                self.keep = n;
+            }
+        }
+        self
+    }
+}
+
+/// 文档 15 阶段 I：把序列化后的消息文本折叠成模型可见的紧凑视图。
+/// 返回 `None` 表示未触发（无需压缩）；`Some(view)` 的第一条是压缩摘要，
+/// 其后是尾部 `keep` 条原文。纯函数、确定性，可被 `load()` 每步幂等重放。
+pub fn compact_view(texts: &[String], s: &CompactionSettings) -> Option<Vec<String>> {
+    if !s.auto {
+        return None;
+    }
+    let total: usize = texts.iter().map(|t| t.chars().count()).sum();
+    if total <= s.max_chars || texts.len() <= s.keep + 1 {
+        return None;
+    }
+    let head = &texts[..texts.len() - s.keep];
+    let summary = compact(head, s.max_summary_chars);
+    let mut view = Vec::with_capacity(s.keep + 1);
+    view.push(summary);
+    view.extend(texts[texts.len() - s.keep..].iter().cloned());
+    Some(view)
+}
 
 /// 压缩提示词：把历史消息交给 compaction agent 生成摘要。
 pub fn compaction_prompt(messages: &[String]) -> String {
@@ -139,5 +237,49 @@ mod tests {
         assert!(s.starts_with("I "));
         assert!(compaction_prompt(&msgs).contains("<conversation>"));
         assert!(summary_prompt(&msgs).contains("pull request"));
+    }
+
+    #[test]
+    fn compaction_settings_parse_from_config_value() {
+        // 布尔简写
+        assert!(CompactionSettings::from_value(Some(&serde_json::json!(true))).auto);
+        // 完整对象
+        let s = CompactionSettings::from_value(Some(&serde_json::json!({
+            "auto": true, "max_chars": 500, "buffer": 120, "keep": 2, "background": true
+        })));
+        assert!(s.auto);
+        assert_eq!(s.max_chars, 500);
+        assert_eq!(s.max_summary_chars, 120);
+        assert_eq!(s.keep, 2);
+        assert!(s.background);
+        // 缺省：opt-in 关闭
+        let d = CompactionSettings::from_value(None);
+        assert!(!d.auto);
+    }
+
+    #[test]
+    fn compact_view_folds_old_messages_but_keeps_recent() {
+        let texts: Vec<String> = (0..20)
+            .map(|i| format!("message {i} with some padding {}", "x".repeat(40)))
+            .collect();
+        let mut s = CompactionSettings::default();
+        s.auto = true;
+        s.max_chars = 200; // 远小于总长，必触发
+        s.keep = 3;
+        let view = compact_view(&texts, &s).unwrap();
+        assert_eq!(view.len(), 4, "摘要 + 尾部 3 条");
+        assert!(view[0].starts_with(COMPACTION_MARKER));
+        assert!(view[1].contains("message 17"));
+        assert!(view[3].contains("message 19"));
+        assert!(!view.iter().any(|v| v.contains("message 0 with")), "早期原文不应留在视图");
+        // 确定性：同一输入幂等
+        assert_eq!(view, compact_view(&texts, &s).unwrap());
+        // 关闭时不触发
+        s.auto = false;
+        assert!(compact_view(&texts, &s).is_none());
+        // 阈值内不触发
+        s.auto = true;
+        s.max_chars = 10_000_000;
+        assert!(compact_view(&texts, &s).is_none());
     }
 }

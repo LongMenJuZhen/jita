@@ -61,6 +61,8 @@ pub struct AgentRuntime {
     pub extra_instructions: Vec<InstructionFile>,
     pub formatter_specs: Arc<Vec<FormatterSpec>>,
     pub references: Arc<BTreeMap<String, PathBuf>>,
+    /// 文档 15 阶段 I：运行时自动压缩设置（opt-in，默认关闭）
+    pub compaction: jita_agent::session::CompactionSettings,
 }
 
 impl AgentRuntime {
@@ -111,6 +113,7 @@ impl AgentRuntime {
             rules.extend(global.clone());
         }
         let gate = PermissionGate::with_saved(rules, saved);
+        let compaction = config.compaction_settings();
         let mut hooks = HookBus::with_defaults();
         let hooks_to_log = std::env::var("JITA_AGENT_HOOKS").is_ok();
         if hooks_to_log {
@@ -130,6 +133,7 @@ impl AgentRuntime {
             formatter_specs: Arc::new(config.formatter_specs()),
             references: Arc::new(config.reference_sources(project)),
             extra_instructions: config.instruction_files(project),
+            compaction,
             config,
         }
     }
@@ -292,6 +296,43 @@ mod tests {
         assert_eq!(fb.len(), 1);
         assert!(fb[0].contains("权限询问"));
         assert_eq!(rt.hooks.event_log().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_hook_bus_covers_all_eight_domains() {
+        use jita_agent::hooks::HookDomain;
+        let dir = std::env::temp_dir().join(format!("jita-agent-rt-domains-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = AgentRuntime::new(&dir, Some("build"));
+        // 每个域各触发一次代表性事件
+        let events = vec![
+            HookEvent::SessionCreated { session_id: "s1".into() },
+            HookEvent::MessageUpdated { role: "user".into() },
+            HookEvent::PermissionReplied {
+                action: "write".into(),
+                resource: "a.rs".into(),
+                reply: "allow".into(),
+            },
+            HookEvent::ToolBefore { name: "read".into() },
+            HookEvent::ShellEnv { command: "ls".into(), cwd: "/tmp".into() },
+            HookEvent::FileEdited { path: "a.rs".into() },
+            HookEvent::CommandExecuted { name: "ship".into() },
+            HookEvent::ModelRequest { model: "qwen3.5".into() },
+        ];
+        for e in &events {
+            rt.fire_hook(e);
+        }
+        let log = rt.hooks.event_log();
+        assert_eq!(log.len(), 8, "每个域一次 fire：{log:?}");
+        for d in HookDomain::all() {
+            assert!(
+                log.iter().any(|l| l.starts_with(&format!("{}.", d.as_str()))),
+                "运行时事件日志应含 {} 域：{log:?}",
+                d.as_str()
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

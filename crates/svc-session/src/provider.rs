@@ -18,6 +18,8 @@ use goose_provider_types::{
     conversation::{Conversation, message::Message},
     model::ModelConfig,
 };
+use jita_agent::hooks::{HookBus, HookEvent};
+use jita_agent::session::{CompactionSettings, compact_view};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{
@@ -160,7 +162,35 @@ pub struct ProviderInference {
     pub system_prompt: String,
     /// 最多推理多少次（防小模型不调用工具时空转死循环）。
     pub steps: usize,
+    /// 文档 15 阶段 I：域化 hooks（model/aisdk 域，ModelRequest / ModelResponse）
+    pub hooks: Option<Arc<HookBus>>,
+    /// 文档 15 阶段 I：在发给模型的请求边界做自动压缩（opt-in，默认关闭）。
+    /// 只影响本次请求的 messages，不动会话日志/状态机（日志仍是唯一真相）。
+    pub compaction: CompactionSettings,
     calls: AtomicUsize,
+}
+
+/// 文档 15 阶段 I：把「发给模型的 messages」在请求边界折叠成
+/// 一条压缩摘要 + 尾部 `keep` 条原文。日志与状态机语义完全不变，
+/// 所以脚本模式（ScriptedInference 依赖 conversation 计数推进）零回归。
+/// 抽成纯函数便于单测（不需要真的连 provider）。
+pub fn compact_request_messages(
+    messages: &[Message],
+    s: &CompactionSettings,
+) -> Option<Vec<Message>> {
+    if !s.auto {
+        return None;
+    }
+    let texts: Vec<String> = messages
+        .iter()
+        .map(|m| serde_json::to_string(m).unwrap_or_default())
+        .collect();
+    let view = compact_view(&texts, s)?;
+    let summary = view[0].clone();
+    let keep = s.keep.min(messages.len());
+    let mut out = vec![Message::user().with_text(summary)];
+    out.extend(messages[messages.len() - keep..].iter().cloned());
+    Some(out)
 }
 
 /// 文档 15 阶段 F：把 ProviderConfig 里 agent 级模型参数装进 `ModelConfig`。
@@ -191,11 +221,22 @@ pub fn model_config(cfg: &ProviderConfig) -> ModelConfig {
 
 impl ProviderInference {
     pub fn new(cfg: &ProviderConfig, steps: usize) -> Result<Self> {
+        Self::with_hooks(cfg, steps, None)
+    }
+
+    /// 文档 15 阶段 I：带域化 hooks 的构造（model 域事件）。
+    pub fn with_hooks(
+        cfg: &ProviderConfig,
+        steps: usize,
+        hooks: Option<Arc<HookBus>>,
+    ) -> Result<Self> {
         Ok(Self {
             provider: build_provider(cfg)?,
             model: model_config(cfg),
             system_prompt: cfg.system_prompt.clone(),
             steps,
+            hooks,
+            compaction: CompactionSettings::default(),
             calls: AtomicUsize::new(0),
         })
     }
@@ -222,22 +263,54 @@ impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
         _emit: &Emitter,
     ) -> Result<OperationResult<ConversationEffect>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        // 文档 15 阶段 I：域化 hooks（model/aisdk 域）。DefaultHook 对这两个
+        // 事件不产生反馈，因此默认不改变会话日志；自定义 hook 可在 event_log 观察。
+        if let Some(hooks) = &self.hooks {
+            hooks.fire(&HookEvent::ModelRequest {
+                model: self.model.model_name.clone(),
+            });
+        }
         let messages: Vec<Message> = conversation
             .messages()
             .iter()
             .filter(|m| m.is_agent_visible())
             .cloned()
             .collect();
+        // 文档 15 阶段 I：运行时自动压缩。只在「发给模型的请求」边界折叠，
+        // 不动会话日志 / 状态机语义（日志仍是唯一真相）。applies() 用独立的
+        // calls 计数推进，所以折叠 requests 不会让状态机死循环；脚本模式
+        // 走 ScriptedInference，完全不经过这里，零回归。
+        let (request_messages, compacted_chars) =
+            match compact_request_messages(&messages, &self.compaction) {
+                Some(folded) => {
+                    let chars: usize = folded
+                        .iter()
+                        .map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0))
+                        .sum();
+                    (folded, Some(chars))
+                }
+                None => (messages.clone(), None),
+            };
+        if let (Some(hooks), Some(chars)) = (&self.hooks, compacted_chars) {
+            hooks.fire(&HookEvent::Compacted { chars });
+        }
         let (message, _usage) = self
             .provider
             .complete(
                 &self.model,
                 &self.system_prompt,
-                &messages,
+                &request_messages,
                 &input.tools,
             )
             .await
             .map_err(|e| anyhow::anyhow!("LLM provider 调用失败: {e}"))?;
+        if let Some(hooks) = &self.hooks {
+            let chars = serde_json::to_string(&message).map(|s| s.len()).unwrap_or(0);
+            hooks.fire(&HookEvent::ModelResponse {
+                model: self.model.model_name.clone(),
+                chars,
+            });
+        }
         // 模型返回的 assistant message（含 tool request）交给 EffectHandler
         // 落进会话日志，再由 ToolOperation 执行工具。
         applied(vec![ConversationEffect::AppendMessage(message)])
@@ -281,5 +354,37 @@ mod tests {
                 .map(String::as_str),
             Some("custom")
         );
+    }
+
+    #[test]
+    fn compact_request_messages_folds_only_when_enabled() {
+        let msgs: Vec<Message> = (0..12)
+            .map(|i| Message::user().with_text(format!("message {i} {}", "x".repeat(50))))
+            .collect();
+        let mut s = CompactionSettings::default();
+        s.auto = true;
+        s.max_chars = 100; // 远小于总长，必触发
+        s.keep = 2;
+        let folded = compact_request_messages(&msgs, &s).unwrap();
+        assert_eq!(folded.len(), 3, "1 条摘要 + 尾部 keep=2 条原文");
+        // 确定性：同一输入幂等
+        assert_eq!(
+            folded.len(),
+            compact_request_messages(&msgs, &s).unwrap().len()
+        );
+        // 关闭时不折叠
+        s.auto = false;
+        assert!(compact_request_messages(&msgs, &s).is_none());
+        // 阈值内不折叠
+        s.auto = true;
+        s.max_chars = 10_000_000;
+        assert!(compact_request_messages(&msgs, &s).is_none());
+    }
+
+    #[test]
+    fn domain_hooks_register_and_has() {
+        let bus = HookBus::new();
+        assert!(!bus.has(jita_agent::hooks::HookDomain::Model));
+        assert!(jita_agent::hooks::HookDomain::all().len() == 8);
     }
 }

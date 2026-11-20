@@ -33,6 +33,11 @@ agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 
 写后格式化 formatter、LSP servers；`jita agent config` 查看解析结果。外部语言服务器二进制
 （rust-analyzer 等）与格式化器需本机安装，未配置时明确报错。
 
+自动压缩在 `config.toml` 的 `[compaction]`（`auto`/`max_chars`/`buffer`/`keep`/
+`background`）或 `JITA_COMPACT_AUTO=1` 开启后，于「发给模型的请求」边界折叠上下文，
+脚本模式与会话日志不受影响（默认关闭）。hooks 为 8 域事件总线，
+`JITA_AGENT_HOOKS=1` 可在时间线看到反馈行。
+
 会话目录默认 `~/jita/sessions`（`JITA_SESSIONS_DIR` 可覆盖）。
 
 ```bash
@@ -101,7 +106,7 @@ cargo test --workspace               # 全量测试
 | `crates/svc-session` | agent 会话服务（goose 的 GDK：agent 循环、模型客户端） |
 | `crates/svc-local-models` | 端侧模型服务（内容寻址仓库、显存调度、iroh 推理转发） |
 | `crates/jita` | 唯一的用户二进制：节点 + 可选 GUI（iced 0.14，feature `gui`）；`link`（客户端控制面）、`node`（本机节点 / daemon）、`dev`（验收子命令）、`agent_cli` / `cloud` 命令 |
-| `crates/agent` | agent 服务：定义/权限/24+ 工具/提示词/instructions/@引用/命令/skills/压缩/title/summary/todo/hooks/MCP/config.toml/写后格式化 formatter/stdio LSP 诊断（不依赖 goose） |
+| `crates/agent` | agent 服务：定义/权限/24+ 工具/提示词/instructions/@引用/命令/skills/压缩/title/summary/todo/8 域 hooks/MCP/config.toml/写后格式化 formatter/stdio LSP 诊断/运行时自动压缩（不依赖 goose） |
 | `crates/worker` | Cloudflare Workers + Durable Objects（多机形态的 coordinator：SessionDO + PoolDO） |
 
 多机接入（[设计](docs/13-cloudflare.md)）：`jita cloud deploy|status|disconnect|destroy`，或客户端里 `Ctrl+Shift+M` 打开「多机」页。Cloudflare API Token 只在内存，不落盘；`coordinator.toml` 与节点身份 `node.key` 都是本机 0600 文件。单机用户不需要这些。
