@@ -18,6 +18,7 @@ pub mod browser;
 pub mod checkpoint;
 pub mod config;
 pub mod container;
+pub mod coordinator;
 pub mod crypto;
 pub mod env;
 pub mod iroh_repl;

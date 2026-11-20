@@ -9,7 +9,8 @@
 
 use anyhow::{Context, Result, bail};
 use jita_protocol::{ProviderSettings, provider_config_path};
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// 读配置文件；文件不存在时返回默认值（不算错误，调用方视为「未配置」）。
 pub fn load(path: &Path) -> Result<ProviderSettings> {
@@ -22,9 +23,14 @@ pub fn load(path: &Path) -> Result<ProviderSettings> {
         .with_context(|| format!("解析 {}", path.display()))
 }
 
-/// 保存配置：目录自动创建，文件权限 0600（含 API key）。
+/// 保存配置：目录自动创建，文件权限 0600（含密钥类内容）。
+/// provider.toml 与 coordinator.toml 共用同一份落盘逻辑。
 pub fn save(path: &Path, settings: &ProviderSettings) -> Result<()> {
-    let text = toml::to_string_pretty(settings).context("序列化 provider.toml")?;
+    write_toml(path, settings)
+}
+
+fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let text = toml::to_string_pretty(value).context("序列化 toml")?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("创建配置目录 {}", parent.display()))?;
@@ -36,6 +42,77 @@ pub fn save(path: &Path, settings: &ProviderSettings) -> Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- coordinator.toml
+
+/// 本机接入 Cloudflare coordinator 的配置（文档 13 第 3 节）。
+/// 留空 / 文件不存在 = 单机，使用本地仲裁。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CoordinatorSettings {
+    pub url: String,
+    pub pool_id: String,
+    pub node_name: String,
+}
+
+impl Default for CoordinatorSettings {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            pool_id: String::new(),
+            node_name: "local".into(),
+        }
+    }
+}
+
+pub const COORDINATOR_CONFIG_PATH_ENV: &str = "JITA_COORDINATOR_CONFIG";
+pub const COORDINATOR_URL_ENV: &str = "JITA_COORDINATOR_URL";
+pub const COORDINATOR_FILENAME: &str = "coordinator.toml";
+
+/// 与 provider.toml 同目录；可用 `JITA_COORDINATOR_CONFIG` 直接指定路径，
+/// 或 `JITA_CONFIG_DIR` 改目录。
+pub fn coordinator_config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os(COORDINATOR_CONFIG_PATH_ENV) {
+        return PathBuf::from(p);
+    }
+    let dir = std::env::var_os("JITA_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".config").join("jita"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    dir.join(COORDINATOR_FILENAME)
+}
+
+pub fn load_coordinator(path: &Path) -> Result<CoordinatorSettings> {
+    if !path.exists() {
+        return Ok(CoordinatorSettings::default());
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("读取 {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("解析 {}", path.display()))
+}
+
+pub fn save_coordinator(path: &Path, settings: &CoordinatorSettings) -> Result<()> {
+    write_toml(path, settings)
+}
+
+/// 生效配置：`JITA_COORDINATOR_URL` 环境变量优先于文件。
+/// 返回 None 表示未配置（单机），路径完全不变。
+pub fn effective_coordinator() -> Option<CoordinatorSettings> {
+    let mut settings = load_coordinator(&coordinator_config_path()).unwrap_or_default();
+    if let Ok(url) = std::env::var(COORDINATOR_URL_ENV) {
+        if !url.trim().is_empty() {
+            settings.url = url;
+        }
+    }
+    if settings.url.trim().is_empty() {
+        None
+    } else {
+        Some(settings)
+    }
 }
 
 /// 校验必填项；关闭状态不校验（方便先清空再保存）。
@@ -310,5 +387,46 @@ mod tests {
         assert!(!parsed.enabled);
         assert_eq!(parsed.base_url, "http://127.0.0.1:11434");
         assert!(parsed.model.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod coordinator_config_tests {
+    use super::*;
+
+    fn tmp() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "jita-coord-cfg-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn coordinator_config_round_trip_and_permissions() {
+        let dir = tmp();
+        let path = dir.join("coordinator.toml");
+        let settings = CoordinatorSettings {
+            url: "https://jita-coordinator.example.workers.dev".into(),
+            pool_id: "pool-abc".into(),
+            node_name: "pc".into(),
+        };
+        save_coordinator(&path, &settings).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert_eq!(load_coordinator(&path).unwrap(), settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_file_means_single_device() {
+        assert_eq!(load_coordinator(&tmp().join("nope.toml")).unwrap(), CoordinatorSettings::default());
     }
 }

@@ -246,6 +246,24 @@ pub fn sign_auth(
     }
 }
 
+/// 用节点已有的 ed25519 身份签名（私钥不出 `NodeIdentity`）。
+pub fn auth_signed(
+    node: &str,
+    method: &str,
+    path: &str,
+    ts: u64,
+    nonce: &str,
+    sign: impl FnOnce(&[u8]) -> [u8; 64],
+) -> Auth {
+    let sig = sign(&signing_payload(method, path, ts, nonce));
+    Auth {
+        node: node.to_owned(),
+        ts,
+        nonce: nonce.to_owned(),
+        sig: hex_encode(&sig),
+    }
+}
+
 pub fn public_key_hex(secret_key: &[u8; 32]) -> String {
     use ed25519_dalek::SigningKey;
     hex_encode(&SigningKey::from_bytes(secret_key).verifying_key().to_bytes())

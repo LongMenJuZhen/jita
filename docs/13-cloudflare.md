@@ -161,3 +161,5 @@ node_name = "pc"         # 本机在池里的名字
 4. **API 验证**：不用录制响应单元测试，用本地 HTTP 模拟服务端到端跑 `jita cloud`；真实 Cloudflare 账号未提供，部署流程在无 Token 时明确跳过。
 5. **DO 初始化**：`LeaseArbiter::new("unknown", ...)` 改为从路径取真实 session id（原设计漏掉的 bug）。
 6. **鉴权落地形态**：ed25519 签名规范（待签字节串、ts/nonce 窗口）做成协议层纯函数，节点签名、worker 校验、本地 sim 三方共用同一份实现，避免三处各写一遍。
+7. **签名不覆盖请求体哈希**：原设计签名覆盖 body hash，但 worker 入口读完 body 就无法把同一个请求转发给 DO（`Request` 的 body 只能消费一次）。改为签名覆盖 `method + path + ts + nonce`，鉴权信息走 `x-jita-auth` 头，body 完整性由 HTTPS 保证；伪造与重放仍被挡住，且入口无需重建请求。
+8. **PoolDO 业务逻辑可测**：`CoordinatorPool`（引导/配对/吊销/nonce 去重）做成 `jita-arbiter` 的纯结构，worker 的 `PoolDo` 只做持久化与分派，本地 sim 复用同一份逻辑，测试在 native 跑。
