@@ -13,6 +13,8 @@ Jita 把自己的设备组成一个 agent 环境池。只有一台设备时功�
 cargo run                      # 打开客户端窗口（默认带 GUI）
 cargo run -- daemon            # 无头节点，前台运行（Ctrl-C 退出）
 cargo run -- status            # 本机会话列表（driver / epoch / last_seq）
+cargo run -- cloud status       # 多机接入状态（单机 / coordinator / 名册）
+cargo run -- dev coordinator-sim --port 8787   # 本地模拟 coordinator（不依赖 Cloudflare）
 cargo build -p jita --no-default-features   # 无图形依赖的构建（服务器 / 容器）
 ```
 
@@ -89,7 +91,9 @@ cargo test --workspace               # 全量测试
 | `crates/svc-session` | agent 会话服务（goose 的 GDK：agent 循环、模型客户端） |
 | `crates/svc-local-models` | 端侧模型服务（内容寻址仓库、显存调度、iroh 推理转发） |
 | `crates/jita` | 唯一的用户二进制：节点 + 可选 GUI（iced 0.14，feature `gui`）；`link`（客户端控制面）、`node`（本机节点 / daemon）、`dev`（验收子命令） |
-| `crates/worker` | Cloudflare Workers + Durable Objects（多机形态的 coordinator） |
+| `crates/worker` | Cloudflare Workers + Durable Objects（多机形态的 coordinator：SessionDO + PoolDO） |
+
+多机接入（[设计](docs/13-cloudflare.md)）：`jita cloud deploy|status|disconnect|destroy`，或客户端里 `Ctrl+Shift+M` 打开「多机」页。Cloudflare API Token 只在内存，不落盘；`coordinator.toml` 与节点身份 `node.key` 都是本机 0600 文件。单机用户不需要这些。
 
 ## 许可证
 

@@ -121,7 +121,7 @@ flowchart TB
     client <-- "iroh 直连；打洞失败时经中继" --> mh
     client -. "租约状态、通知" .- cf
     mh -- "续约 · 上报副本 seq" --> cf
-    ph -- "心跳 · 上报副本 seq" --> cf
+    ph -- "签名续约 · 上报副本 seq" --> cf
     mh <== "点对点复制：日志 · 快照 · 浏览器状态 · 凭据" ==> ph
 ```
 
@@ -131,9 +131,9 @@ flowchart TB
 | --- | --- | --- | --- |
 | 仲裁逻辑 | Rust，不依赖运行时 | 租约状态机、epoch、名册；单机时编进 jita，多机时编进 coordinator | — |
 | coordinator | Rust（workers-rs，编译为 WASM） | 把仲裁逻辑接到 DO 存储和 alarm 上；客户端中继 | Durable Objects |
-| jita · 框架核心 | Rust | 心跳与续约、点对点复制（会话批次、git 快照、浏览器状态、凭据密文）、放置、路由、容器管理、凭据注入 | iroh（P2P QUIC）、git、podman、redb |
+| jita · 框架核心 | Rust | DriverLease 后台续约（热路径不联网）、点对点复制（会话批次、git 快照、浏览器状态、凭据密文）、放置、路由、容器管理、凭据注入、coordinator 签名客户端 | iroh（P2P QUIC）、git、podman、redb |
 | jita · agent 会话服务 | Rust | 会话日志、工具、TUI、快照与还原、接管时的恢复逻辑、`git`/`gh` 包装的后端 | goose-agent、goose-providers、goose-context-management、ratatui |
-| 客户端 | Rust 原生（iced 0.14） | 桌面界面，作为 iroh 节点直连节点，在本地解密 | 无 |
+| 客户端 | Rust 原生（iced 0.14） | 桌面界面（会话 / 凭据 / 多机页），作为 iroh 节点直连节点，在本地解密 | 无 |
 
 Cloudflare 上只有两类 Durable Object：
 
