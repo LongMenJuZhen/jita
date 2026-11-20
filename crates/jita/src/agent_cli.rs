@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cli::{AgentCommand, DevCommand, PermissionCommand, SubtaskCommand};
 use jita_agent::definition::{AgentInfo, AgentRegistry};
@@ -314,6 +314,9 @@ pub fn run(command: AgentCommand) -> Result<()> {
         }
         AgentCommand::Permission { command } => run_permission(command),
         AgentCommand::Subtask { command } => run_subtask(command),
+        AgentCommand::Share { session, dir, format, out } => {
+            run_share(&session, &dir, &format, out)
+        }
         AgentCommand::Config => {
             let project = std::env::current_dir()?;
             let cfg = jita_agent::config::AgentConfig::load(&project);
@@ -354,6 +357,110 @@ pub fn run(command: AgentCommand) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// 文档 15 阶段 M：把会话日志导出成本地 HTML/JSON 文件（对齐 opencode 的 share，
+/// 但只做**纯本地导出**，不上传云端——上传需要外部服务/凭据，属 C 类差异）。
+/// 日志仍是唯一真相；导出只是把 `*.hlog` 的记录渲染成可读文件。
+fn run_share(session: &str, dir: &Path, format: &str, out: Option<PathBuf>) -> Result<()> {
+    anyhow::ensure!(
+        matches!(format, "html" | "json"),
+        "format 只能是 html 或 json，得到 {format}"
+    );
+    let path = jita_core::log_path(dir, session);
+    let rp = jita_core::session_log::replay(&path)
+        .with_context(|| format!("读取会话日志失败：{}", path.display()))?;
+    let chain_valid = rp.truncated_at.is_none();
+    let items: Vec<serde_json::Value> = rp
+        .records
+        .iter()
+        .map(|r| {
+            json!({
+                "seq": r.seq,
+                "epoch": r.epoch,
+                "kind": format!("{:?}", r.kind),
+                "ts_unix_ms": r.ts_unix_ms,
+                "payload": r.payload,
+                "intent_key": r.intent_key,
+            })
+        })
+        .collect();
+    let dest = out.unwrap_or_else(|| dir.join(format!("{session}.share.{format}")));
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let content = match format {
+        "json" => serde_json::to_string_pretty(&json!({
+            "session": session,
+            "exported_by": "jita agent share",
+            "chain_valid": chain_valid,
+            "epoch": rp.epoch,
+            "next_seq": rp.next_seq,
+            "note": "纯本地导出（日志即真相），不上传云端",
+            "records": items,
+        }))?,
+        _ => render_share_html(session, &items, chain_valid),
+    };
+    std::fs::write(&dest, &content)?;
+    println!(
+        "{}",
+        json!({
+            "session": session,
+            "format": format,
+            "path": dest.display().to_string(),
+            "records": items.len(),
+            "chain_valid": chain_valid,
+            "bytes": content.len(),
+            "note": "纯本地导出，不上传云端（cloud share 需要外部服务/凭据）",
+        })
+    );
+    Ok(())
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// 自包含、深色的静态 HTML 时间线（与 GUI 风格一致），无需任何外部资源。
+fn render_share_html(session: &str, items: &[serde_json::Value], chain_valid: bool) -> String {
+    let rows: String = items
+        .iter()
+        .map(|r| {
+            format!(
+                "<tr><td class=\"seq\">{}</td><td>{}</td><td class=\"kind\">{}</td>\
+                 <td><pre>{}</pre></td></tr>",
+                r["seq"],
+                r["epoch"],
+                html_escape(r["kind"].as_str().unwrap_or("")),
+                html_escape(&r["payload"].to_string()),
+            )
+        })
+        .collect();
+    format!(
+        r#"<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>jita · 会话 {s}</title>
+<style>
+body{{font-family:ui-monospace,monospace;background:#111318;color:#e6e6e6;margin:0;padding:2rem}}
+h1{{font-size:1.2rem}} .meta{{color:#8a8f98;margin-bottom:1.5rem}}
+table{{border-collapse:collapse;width:100%}}
+td,th{{border:1px solid #2a2e37;padding:.5rem;text-align:left;vertical-align:top}}
+th{{background:#1b1e26}} pre{{margin:0;white-space:pre-wrap;word-break:break-all;font-size:.8rem}}
+.seq{{color:#7aa2f7}} .kind{{color:#e0af68}}
+</style></head><body>
+<h1>jita · 会话 {s}</h1>
+<p class="meta">{n} 条记录 · 链完整：{chain} · 本地导出（日志即真相，未上传云端）</p>
+<table><thead><tr><th>seq</th><th>epoch</th><th>kind</th><th>payload</th></tr></thead>
+<tbody>{rows}</tbody></table></body></html>
+"#,
+        s = html_escape(session),
+        n = items.len(),
+        chain = if chain_valid { "是" } else { "否" },
+        rows = rows,
+    )
 }
 
 fn add_rule(path: &Path, action: String, resource: String, effect: PermissionEffect) -> Result<()> {

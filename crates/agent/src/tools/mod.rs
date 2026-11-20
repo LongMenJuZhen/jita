@@ -103,6 +103,24 @@ impl ToolContext {
         self
     }
 
+    /// 文档 15 阶段 M：把被截断的完整工具输出落盘到会话目录 `tool-output/`
+    /// （对齐 opencode `core/tool-output.ts` 的输出保留 + outputPath），返回可回读
+    /// 的绝对路径。best-effort：写失败不影响工具结果（日志仍是唯一真相）。
+    pub fn persist_tool_output(&self, full_output: &str) -> Option<String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = self.session_dir.join("tool-output");
+        std::fs::create_dir_all(&dir).ok()?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let path = dir.join(format!("tool_{ts}_{n}.txt"));
+        std::fs::write(&path, full_output).ok()?;
+        Some(path.display().to_string())
+    }
+
     /// 工作区内的安全路径（对齐 opencode 的 external_directory 权限动作）：
     /// - 拒绝 `..` 逃逸；
     /// - 展开 `~` / `$HOME`（路径类动作）；
@@ -351,12 +369,23 @@ impl Registry {
             .ok_or_else(|| anyhow::anyhow!("未知工具：{name}"))?;
         let mut result = tool.execute(args, ctx)?;
         if result.output.chars().count() > ctx.output_limit {
-            let truncated: String = result.output.chars().take(ctx.output_limit).collect();
+            let full = result.output.clone();
+            let truncated: String = full.chars().take(ctx.output_limit).collect();
+            // 文档 15 阶段 M：截断时把完整输出落盘并返回可回读路径（opencode
+            // tool-output.ts 的 RETENTION / outputPath 语义）。
+            let saved = ctx.persist_tool_output(&full);
             result.output = format!(
-                "{truncated}\n…[输出已截断，共 {} 字符]",
-                result.output.chars().count()
+                "{truncated}\n…[输出已截断，共 {} 字符{}]",
+                full.chars().count(),
+                saved
+                    .as_deref()
+                    .map(|p| format!("，完整输出：{p}"))
+                    .unwrap_or_default()
             );
             result.structured["truncated"] = json!(true);
+            if let Some(p) = saved {
+                result.structured["output_path"] = json!(p);
+            }
         }
         Ok(result)
     }
@@ -536,6 +565,14 @@ mod tests {
             .unwrap();
         assert!(result.output.contains("输出已截断"));
         assert_eq!(result.structured["truncated"], true);
+        // 文档 15 阶段 M：截断时完整输出落盘、返回可回读路径
+        let saved = result.structured["output_path"]
+            .as_str()
+            .expect("应有 output_path");
+        assert!(saved.contains("tool-output"), "落盘路径：{saved}");
+        let full = std::fs::read_to_string(saved).unwrap();
+        assert!(full.chars().count() > 10, "落盘应为未截断的完整输出：{full:?}");
+        assert!(result.output.contains("完整输出"), "提示应指向落盘文件");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

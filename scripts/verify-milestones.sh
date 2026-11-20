@@ -14,7 +14,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 declare -A GATE=(
-  [M0]="cargo test --workspace m0_ -- --nocapture"
+  # M0 含两个真实模型（Ollama qwen3.5:0.8b）门槛：并发会抢同一个本地模型，
+  # 小模型偶发不产生 tool_call → 偶发 FAILED。串行消除该 flaky（验收证据可靠）。
+  [M0]="cargo test --workspace m0_ -- --nocapture --test-threads=1"
   [M1]="cargo test --workspace m1_ -- --nocapture"
   [M2]="cargo test --workspace m2_ -- --nocapture"
   [M3]="cargo test --workspace m3_ -- --nocapture"

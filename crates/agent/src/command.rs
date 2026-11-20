@@ -67,11 +67,90 @@ pub fn discover(roots: &[PathBuf]) -> Result<Vec<Command>> {
     Ok(out)
 }
 
+/// 扫描模板里的位置占位符编号（`$1`…`$99`），多位数字完整读取，`$10` 不会被当成 `$1`。
+fn positional_placeholders(template: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while let Some(pos) = rest.find('$') {
+        let after = &rest[pos + 1..];
+        if after.starts_with("ARGUMENTS") {
+            rest = &after["ARGUMENTS".len()..];
+            continue;
+        }
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            if n >= 1 {
+                out.push(n);
+                rest = &after[digits.len()..];
+                continue;
+            }
+        }
+        rest = after;
+    }
+    out
+}
+
+/// 单次扫描展开模板：`$ARGUMENTS` 全量、`$N` 位置参数（最大编号吞并剩余参数）。
+fn expand_template(
+    template: &str,
+    arguments: &str,
+    parts: &[&str],
+    last: Option<usize>,
+) -> String {
+    let value_for = |n: usize| -> String {
+        if Some(n) == last {
+            if n >= 1 && n <= parts.len() {
+                parts[n - 1..].join(" ")
+            } else {
+                String::new()
+            }
+        } else {
+            parts.get(n.wrapping_sub(1)).copied().unwrap_or("").to_owned()
+        }
+    };
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(pos) = rest.find('$') {
+        out.push_str(&rest[..pos]); // '$' 是 ASCII，其前必为完整 UTF-8 边界
+        let after = &rest[pos + 1..];
+        if after.starts_with("ARGUMENTS") {
+            out.push_str(arguments);
+            rest = &after["ARGUMENTS".len()..];
+            continue;
+        }
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            if n >= 1 {
+                out.push_str(&value_for(n));
+                rest = &after[digits.len()..];
+                continue;
+            }
+        }
+        out.push('$');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 渲染模板：`$ARGUMENTS` / `$1`… / !`cmd` / @file。
 pub fn render(command: &Command, arguments: &str, project: &Path) -> Result<String> {
-    let mut text = command.template.replace("$ARGUMENTS", arguments);
-    for (i, part) in arguments.split_whitespace().enumerate().take(9) {
-        text = text.replace(&format!("${}", i + 1), part);
+    // 文档 15 阶段 M：对齐 opencode `core/config/plugin/command.ts:177-191`：
+    // - `$ARGUMENTS` 全量替换；
+    // - `$1..$N` 位置参数，且**最后一个占位符吞并剩余参数**（如 `$1 $2` +
+    //   "a b c d" → `$1=a`、`$2="b c d"`）；
+    // - 模板无任何占位符且有输入时，自动把 input 追加到模板末尾。
+    let parts: Vec<&str> = arguments.split_whitespace().collect();
+    // 文档 15 阶段 M：先扫出全部位置占位符编号（多位数字不被 `$1` 前缀误判），
+    // 最大编号即「吞并剩余参数」的最后一个占位符；再单次扫描展开模板，
+    // 避免 `$1` 的 replace 破坏 `$10`、也避免参数值里含 `$N` 被二次展开。
+    let positions = positional_placeholders(&command.template);
+    let last = positions.iter().copied().max();
+    let had_placeholder = command.template.contains("$ARGUMENTS") || !positions.is_empty();
+    let mut text = expand_template(&command.template, arguments, &parts, last);
+    if !had_placeholder && !arguments.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(arguments);
     }
     // !`shell command`
     let mut out = String::new();
@@ -149,6 +228,48 @@ mod tests {
         assert!(out.contains("Shell=OK"));
         assert!(out.contains("FILE CONTENT"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_positional_placeholder_swallows_remaining_arguments() {
+        let dir = std::env::temp_dir();
+        let cmd = Command {
+            name: "t".into(), description: String::new(), agent: None, model: None,
+            template: "A=$1 B=$2 END".into(), subagent: false,
+        };
+        // 最后一个占位符 $2 吞并 "b c d"
+        let out = render(&cmd, "a b c d", &dir).unwrap();
+        assert_eq!(out, "A=a B=b c d END");
+    }
+
+    #[test]
+    fn no_placeholder_appends_input_to_template() {
+        let dir = std::env::temp_dir();
+        let cmd = Command {
+            name: "t".into(), description: String::new(), agent: None, model: None,
+            template: "Review the code.".into(), subagent: false,
+        };
+        assert_eq!(
+            render(&cmd, "focus on src/main.rs", &dir).unwrap(),
+            "Review the code.\n\nfocus on src/main.rs"
+        );
+        // 无输入时模板保持原样
+        assert_eq!(render(&cmd, "", &dir).unwrap(), "Review the code.");
+    }
+
+    #[test]
+    fn multi_digit_placeholder_not_broken_by_dollar_one() {
+        let dir = std::env::temp_dir();
+        let cmd = Command {
+            name: "t".into(), description: String::new(), agent: None, model: None,
+            template: "X=$1 Y=$10 Z=$2".into(), subagent: false,
+        };
+        let out = render(&cmd, "a b c d e f g h i j k", &dir).unwrap();
+        // $1=a、$10=j、$2 是最大编号？不：$10 更大，$10 吞并 "j k"
+        assert!(out.contains("X=a"), "{out}");
+        assert!(out.contains("Y=j k"), "{out}");
+        assert!(out.contains("Z=b"), "{out}");
+        assert_eq!(positional_placeholders("$1 and $10 and $2"), vec![1, 10, 2]);
     }
 
     #[test]

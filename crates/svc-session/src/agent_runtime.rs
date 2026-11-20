@@ -172,7 +172,8 @@ impl AgentRuntime {
             lsp_servers: Arc::new(self.config.lsp_servers()),
             allow_external: false,
             network: self.network,
-            output_limit: 50_000,
+            // 文档 15 阶段 M：config.tool_output.max_bytes 驱动截断阈值
+            output_limit: self.config.tool_output_max_chars().unwrap_or(50_000),
         }
     }
 

@@ -176,3 +176,15 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 补充可见证据（已通过）：`cargo test -p jita-agent actions::tests`（5 项：worktree 走真实 `git worktree add/list/remove`、artifact 全 CRUD、automation create/list/pause/resume/delete 的 enabled 状态持久化、models/mcp/session_read 可调用、名称防穿越）、`cargo test -p jita-agent codemode::tests`（3 项：真实执行命名空间子工具计划、deny 规则不可借 codemode 绕过、禁止嵌套 codemode）、`cargo test -p jita-agent tools::tests::namespaced_subtools_hidden_from_model_but_in_full_registry`（1 项：主模型清单不含命名空间子工具、全量清单含）、`cargo test -p jita --test agent_actions`（1 项端到端：codemode 编排 `artifact_create` 真实写文件、chain_valid、意图/完成记录齐全）、`jita agent tools` 输出 49 全量 / 32 主模型 / 17 命名空间分类、`cargo test --workspace` 211/0、`verify-milestones.sh all` exit=0（261 ok）。
 
 > 回归说明：阶段 L 初把 18 个精确子工具直接注册进主模型工具清单，导致 M0 的 `qwen3.5:0.8b` 面对 49 个工具不再产生 tool_call（`m0_local_small_model_drives_a_real_tool_call` 失败）。按 opencode `core/tool.ts` 的 `Policy.direct` 修正：命名空间/codemode 子工具 `direct=false` 不进主模型清单，由 codemode catalog 编排；`AgentRuntime::descriptors()` 改用 `model_descriptors`（只 direct）。修复后 M0 **真实通过（非跳过）**，全量 211/0。顺带消除 `codemode` 的虚标：此前注释声称「上层会按计划逐个调用」、代码只返回契约从未执行，阶段 L 改为真实执行调用计划。
+
+## agent 阶段 M 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-M-gui/home`，会话目录 `/tmp/jita-M-gui/sessions`：工作区 `config.toml` 设 `[tool_output] max_bytes = 60`，provider mock 让模型调用 `shell` 打印 300 个 `B`）。截图见 `docs/story-shots/31`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| M1 tool_output 截断落盘 + share 导出 | `launch_app`（带该 sessions 目录）→ `focus_window` → `screenshot` | GUI 时间线渲染 `· shell {"command":"echo BBBB…" → 完成` 工具行，确认阶段 M 改动（`Registry::execute`/`command.rs`/`config`/`agent_runtime`/CLI）后会话正常收尾、不死循环；完整输出 301 字节落盘到 `sessions/tool-output/tool_*.txt`、完成记录 RESULT 含 `output_path`；同会话 `jita agent share` 导出 `s1.share.html`（5 条记录、`chain_valid:true`、`note` 明确不上传云端），证明纯本地 config 能力在真实桌面可见 | `31-tool-output-share-session.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent command::tests`（6 项：`$1..$N` 最后一个占位符吞并剩余参数、无占位符自动追加 input、`$10` 不被 `$1` 前缀误伤、shell/`@file` 展开）、`config::tests::tool_output_max_bytes_drives_char_limit`（1 项：`max_bytes` → 输出字符上限）、`tools::tests::output_is_truncated`（截断落盘 `output_path`、完整输出可回读）、`cargo test -p jita --test agent_share`（2 项端到端：share 导出 HTML/JSON 链完整且明确不上传云端 / `config.tool_output.max_bytes=40` 驱动截断并落盘 301 字节完整输出）、`cargo test --workspace` 217/0、`verify-milestones.sh all` exit=0（267 ok）、M0 小模型真实通过（非跳过）。
+
+> 说明：阶段 M 兑现 docs/15 第 5 节此前如实标注的「纯本地待补」两项——`tool_output`（截断落盘 + config 阈值）与 `share`（本地导出 HTML/JSON）。`share` 只做纯本地导出，云端上传需要外部服务/凭据，属 C 类差异、明确不接线；剩下的 `snapshots`/`media`/`watcher`/`experimental` 仍如实列为「纯本地可做、尚未接线」，不谎称已做。

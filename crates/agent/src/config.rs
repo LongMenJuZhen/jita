@@ -395,6 +395,17 @@ impl AgentConfig {
         out
     }
 
+    /// 文档 15 阶段 M：config.tool_output 的 `max_bytes` → 工具输出字符上限
+    /// （对齐 opencode `core/config/plugin/tool-output.ts`）。`max_lines` 保留解析、
+    /// 按行截断尚未接线（如实说明）；None = 用 ToolContext 默认 50_000。
+    pub fn tool_output_max_chars(&self) -> Option<usize> {
+        let v = self.tool_output.as_ref()?;
+        v.get("max_bytes")
+            .and_then(|x| x.as_u64())
+            .map(|x| x as usize)
+            .filter(|x| *x > 0)
+    }
+
     /// 文档 15 阶段 I：config.compaction 的运行时自动压缩设置
     /// （auto/max_chars/buffer/keep/background），支持 JITA_COMPACT_* 环境变量覆盖。
     pub fn compaction_settings(&self) -> crate::session::CompactionSettings {
@@ -461,6 +472,21 @@ pub fn fetch_text(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_output_max_bytes_drives_char_limit() {
+        let cfg: AgentConfig = toml::from_str(
+            r#"
+[tool_output]
+max_bytes = 1234
+max_lines = 200
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.tool_output_max_chars(), Some(1234));
+        let empty: AgentConfig = toml::from_str("").unwrap();
+        assert_eq!(empty.tool_output_max_chars(), None);
+    }
 
     #[test]
     fn parse_full_config_and_inline_agents_commands() {

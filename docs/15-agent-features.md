@@ -97,6 +97,14 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     塞给 0.8b 小模型导致的 M0 回归），由 codemode catalog 编排——`codemode` 从「只返回
     计划」升级为**真实执行计划**（消除虚标）。`jita agent tools` 输出 `model_visible`/
     `namespaced` 分类作可见证据。
+13. **M 纯本地 config 能力接线 + 命令模板细则**：阶段 L 精确化第 5 节时如实标注
+    `tool_output`/`share` 等为「纯本地可做、尚未接线」，阶段 M 兑现：
+    `config.tool_output.max_bytes` 驱动 `output_limit`，`Registry::execute` 截断时把完整
+    输出落盘到 `session_dir/tool-output/` 并返回 `output_path`（对齐 opencode
+    `core/tool-output.ts` 的输出保留 + outputPath）；`jita agent share` 把 `*.hlog` 导出
+    成本地 HTML/JSON 文件（自包含深色时间线，明确标注不上传云端）；命令模板对齐
+    `core/config/plugin/command.ts:177-191`——`$1..$N` 最后一个占位符吞并剩余参数、
+    无占位符自动追加 input、`$10` 等多位占位符不被 `$1` 前缀误伤（单次扫描展开）。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -113,11 +121,12 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - config 的声明式字段保留解析。这里**如实区分**（对照 opencode v2.3.0 源码核查，避免
   用「需外部服务/架构不同」一句话把能本地做的也搪塞过去）：
   - 已真实接线：`worktree` 通过阶段 L 的 `worktree_create/list/remove` 工具落地（纯本地
-    `git worktree`，无网络/凭据）；`mcp` 的 stdio 部分在阶段 E 已实现；`tool_output` 的
-    截断阈值在 `Registry::execute` 已有（`config` 阈值接线列后续）。
+    `git worktree`，无网络/凭据）；`mcp` 的 stdio 部分在阶段 E 已实现；`tool_output` 通过
+    阶段 M 落地——`config.tool_output.max_bytes` 驱动截断阈值、截断时完整输出落盘并返回
+    `output_path`；`share` 通过阶段 M 落地——`jita agent share` 把 `*.hlog` 导出成本地
+    HTML/JSON（不上传云端）。
   - **纯本地可做、尚未接线的**（诚实记为待补，不是「不能做」）：`snapshots`（本地 git
-    object 快照 / revert）、`share`（把 `*.hlog` 导出本地 HTML/JSON）、`tool_output`（截断
-    输出落盘保留）、`media`（图片尺寸/base64 归一化）、`watcher.ignore`（FS 监听）、
+    object 快照 / revert）、`media`（图片尺寸/base64 归一化）、`watcher.ignore`（FS 监听）、
     `experimental` 的多数本地 flag。这些 opencode 侧都有纯本地消费实现，与「日志即真相」
     架构不冲突，列入后续阶段，**不谎称已接线**。
   - 确实需要外部服务/凭据的：`plugins`（npm/Node 生态）、`warming`（真实 LLM keep-alive）、
@@ -127,7 +136,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–L）
+## 6. 实现状态与证据（阶段 A–M）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -151,7 +160,9 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | instruction 发现语义（AGENTS.md 优先 / CLAUDE.md 回退 / 全局 `~/.claude/CLAUDE.md` 回退 / global 先 / claude 开关） | `cargo test -p jita-agent instruction::tests`（3 项：回退不重复、全局回退与顺序、claude 开关）、`cargo test -p jita --test instruction_cli`（2 项端到端：`jita agent config` 的 `discovered_instructions` 在真实命令里体现语义）；真窗口冒烟截图 `docs/story-shots/28` |
 | external_directory 权限动作（越界路径询问/批准后放行、`~`/`$HOME` 展开、路径动作资源匹配） | `cargo test -p jita-agent permission::tests`（3 项：越界纯函数/默认 ask/路径动作展开）+ `tools::tests::safe_path_*`（2 项）、`cargo test -p jita --test external_directory`（2 项端到端：默认被拦写 permission 记录工具不执行 / `jita agent permission allow` 批准后外部文件真正写入）；真窗口截图 `docs/story-shots/29` |
 | 工具族真实化 + 精确名 + Policy.direct + codemode 真实执行（阶段 L） | `cargo test -p jita-agent actions::tests`（5 项：worktree 真实 git add/list/remove、artifact CRUD、automation 生命周期、models/mcp/session_read、名称防穿越）+ `codemode::tests`（3 项：真实执行命名空间子工具、deny 不可借 codemode 绕过、禁嵌套）+ `tools::tests::namespaced_subtools_hidden_from_model_but_in_full_registry`（1 项）、`cargo test -p jita --test agent_actions`（1 项端到端：codemode 编排 `artifact_create` 真实写文件、链完整）；`jita agent tools` 输出 49 全量 / 32 主模型 / 17 命名空间；M0 小模型真实通过（非跳过）；真窗口截图 `docs/story-shots/30` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **211 passed / 0 failed**（`verify-milestones.sh all` exit=0，261 ok） |
+| 纯本地 config 能力接线 + 命令模板细则（阶段 M） | `cargo test -p jita-agent command::tests`（6 项：`$N` 吞并、无占位符追加、`$10` 不误伤等）+ `config::tests::tool_output_max_bytes_drives_char_limit`（1 项）+ `tools::tests::output_is_truncated`（截断落盘 `output_path`）、`cargo test -p jita --test agent_share`（2 项端到端：share 导出 HTML/JSON 链完整不上传云端 / `config.tool_output.max_bytes=40` 驱动截断并落盘 301 字节完整输出）；真窗口截图 `docs/story-shots/31` |
+| 验收可靠性（阶段 M） | `verify-milestones.sh` 的 M0 门槛加 `--test-threads=1`：两个真实模型（Ollama）测试并发会抢同一个本地模型、小模型偶发不产生 tool_call 导致偶发 FAILED；串行后连续复跑 `all` 稳定 `exit=0 / 267 ok / 0 FAILED` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **217 passed / 0 failed**（`verify-milestones.sh all` exit=0，267 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -192,4 +203,9 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   工具行，且 `.jita/artifacts/report.txt` 与 `.jita/automations/nightly.json` 真实落盘——
   证明命名空间子工具经 codemode 编排在真实桌面可见、副作用真实生效；截图
   `docs/story-shots/30`。
+- **阶段 M**：`config.toml` 设 `tool_output.max_bytes=60`，provider mock 让模型调用
+  `shell` 打印 300 字符，GUI 时间线渲染 `· shell {"command":"echo BBBB…" → 完成` 工具行；
+  完整输出（301 字节）落盘到 `sessions/tool-output/tool_*.txt`、完成记录含 `output_path`，
+  同会话已导出 `s1.share.html`（5 条记录、chain_valid）——证明阶段 M 改动后 GUI 会话
+  时间线正常、不死循环，截断落盘与本地导出在真实桌面可见；截图 `docs/story-shots/31`。
 - 步骤与断言见 `docs/desktop-story-report.md`。
