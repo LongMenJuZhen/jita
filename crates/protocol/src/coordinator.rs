@@ -54,6 +54,8 @@ pub enum PoolAction {
     Approve,
     Revoke,
     Nodes,
+    /// 入口鉴权时向 PoolDO 查公钥 / 做 nonce 去重（内部接口）
+    VerifyAuth,
 }
 
 impl PoolAction {
@@ -65,6 +67,7 @@ impl PoolAction {
             Self::Approve => "approve",
             Self::Revoke => "revoke",
             Self::Nodes => "nodes",
+            Self::VerifyAuth => "verify-auth",
         }
     }
 
@@ -76,6 +79,7 @@ impl PoolAction {
             "approve" => Some(Self::Approve),
             "revoke" => Some(Self::Revoke),
             "nodes" => Some(Self::Nodes),
+            "verify-auth" => Some(Self::VerifyAuth),
             _ => None,
         }
     }
@@ -186,6 +190,178 @@ impl HealthReply {
     }
 }
 
+// ---------------------------------------------------------------- 应用层签名
+
+/// 鉴权头：值是 `Auth` 的 JSON。签名覆盖 method + path + ts + nonce；
+/// 请求体完整性由 TLS 保证（worker 不必读完 body 才能转发，见文档 13 第 11 节）。
+pub const AUTH_HEADER: &str = "x-jita-auth";
+/// ts 与服务端时钟允许的最大偏差
+pub const AUTH_TS_WINDOW_MS: u64 = 60_000;
+/// nonce 去重窗口（与 ts 窗口一致）
+pub const NONCE_TTL_MS: u64 = 60_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Auth {
+    pub node: String,
+    /// Unix 毫秒
+    pub ts: u64,
+    pub nonce: String,
+    /// ed25519 签名（hex）
+    pub sig: String,
+}
+
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum AuthError {
+    #[error("请求已过期或时钟偏差过大（ts={ts}，服务端={now}）")]
+    ClockSkew { ts: u64, now: u64 },
+    #[error("公钥格式错误")]
+    BadPublicKey,
+    #[error("签名格式错误")]
+    BadSignature,
+    #[error("签名校验失败")]
+    VerificationFailed,
+}
+
+/// 待签字节串：带版本前缀，避免签名被挪用到别的协议。
+pub fn signing_payload(method: &str, path: &str, ts: u64, nonce: &str) -> Vec<u8> {
+    format!("jita-coordinator-v1\n{method}\n{path}\n{ts}\n{nonce}").into_bytes()
+}
+
+pub fn sign_auth(
+    secret_key: &[u8; 32],
+    node: &str,
+    method: &str,
+    path: &str,
+    ts: u64,
+    nonce: &str,
+) -> Auth {
+    use ed25519_dalek::{Signer, SigningKey};
+    let sk = SigningKey::from_bytes(secret_key);
+    let sig = sk.sign(&signing_payload(method, path, ts, nonce));
+    Auth {
+        node: node.to_owned(),
+        ts,
+        nonce: nonce.to_owned(),
+        sig: hex_encode(&sig.to_bytes()),
+    }
+}
+
+pub fn public_key_hex(secret_key: &[u8; 32]) -> String {
+    use ed25519_dalek::SigningKey;
+    hex_encode(&SigningKey::from_bytes(secret_key).verifying_key().to_bytes())
+}
+
+/// 校验：先查时钟窗口，再用名册里的公钥验签。nonce 去重在 PoolDO 做。
+pub fn verify_auth(
+    auth: &Auth,
+    method: &str,
+    path: &str,
+    now_ms: u64,
+    public_key_hex: &str,
+) -> Result<(), AuthError> {
+    if auth.ts.abs_diff(now_ms) > AUTH_TS_WINDOW_MS {
+        return Err(AuthError::ClockSkew {
+            ts: auth.ts,
+            now: now_ms,
+        });
+    }
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let pk = hex_decode(public_key_hex).ok_or(AuthError::BadPublicKey)?;
+    let pk: [u8; 32] = pk.try_into().map_err(|_| AuthError::BadPublicKey)?;
+    let vk = VerifyingKey::from_bytes(&pk).map_err(|_| AuthError::BadPublicKey)?;
+    let sig_bytes = hex_decode(&auth.sig).ok_or(AuthError::BadSignature)?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| AuthError::BadSignature)?;
+    vk.verify(&signing_payload(method, path, auth.ts, &auth.nonce), &sig)
+        .map_err(|_| AuthError::VerificationFailed)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len() / 2);
+    for i in (0..b.len()).step_by(2) {
+        let hi = (b[i] as char).to_digit(16)?;
+        let lo = (b[i + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------- PoolDO 契约
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PoolInitRequest {
+    pub setup_token: String,
+    pub node: String,
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PoolInitReply {
+    pub ok: bool,
+    pub pool_id: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub node: String,
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinReply {
+    pub ok: bool,
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApproveRequest {
+    pub code: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RevokeRequest {
+    pub node: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifyAuthReply {
+    pub ok: bool,
+    pub public_key: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PoolNode {
+    pub name: String,
+    pub public_key: String,
+    pub approved: bool,
+    pub dek_version: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PoolNodesReply {
+    pub nodes: Vec<PoolNode>,
+    pub setup_done: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +428,52 @@ mod tests {
         assert!(
             serde_json::from_str::<RenewRequest>(r#"{"node":"pc","epoch":3,"now_ms":123}"#)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn auth_sign_verify_roundtrip() {
+        let sk = [7u8; 32];
+        let pk = public_key_hex(&sk);
+        let auth = sign_auth(&sk, "pc", "POST", "/s/s1/renew", 1_000, "n1");
+        assert!(verify_auth(&auth, "POST", "/s/s1/renew", 1_000, &pk).is_ok());
+        // 路径 / 时间 / nonce / 签名任一改动都拒
+        assert_eq!(
+            verify_auth(&auth, "POST", "/s/s1/report", 1_000, &pk),
+            Err(AuthError::VerificationFailed)
+        );
+        assert_eq!(
+            verify_auth(&auth, "POST", "/s/s1/renew", 1_000_000, &pk),
+            Err(AuthError::ClockSkew {
+                ts: 1_000,
+                now: 1_000_000
+            })
+        );
+        let mut tampered = auth.clone();
+        tampered.nonce = "n2".into();
+        assert_eq!(
+            verify_auth(&tampered, "POST", "/s/s1/renew", 1_000, &pk),
+            Err(AuthError::VerificationFailed)
+        );
+        // 别人的公钥验不过
+        assert_eq!(
+            verify_auth(&auth, "POST", "/s/s1/renew", 1_000, &public_key_hex(&[8u8; 32])),
+            Err(AuthError::VerificationFailed)
+        );
+    }
+
+    #[test]
+    fn auth_header_is_json_and_path_parses_pool_actions() {
+        let sk = [9u8; 32];
+        let auth = sign_auth(&sk, "nas", "GET", "/pool/nodes", 42, "n3");
+        let raw = serde_json::to_string(&auth).unwrap();
+        let back: Auth = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back, auth);
+        assert_eq!(
+            parse_path("/pool/verify-auth/pc/n1/1000"),
+            Some(CoordinatorPath::Pool {
+                action: PoolAction::VerifyAuth,
+            })
         );
     }
 }

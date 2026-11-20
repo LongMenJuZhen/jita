@@ -16,6 +16,8 @@ use jita_protocol::{Epoch, Seq};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod coordinator_pool;
+
 /// driver 续约间隔。放慢到 8 秒以节省 Cloudflare 免费额度；
 /// 仍小于 TTL(20s) / 2，允许丢一次续约而不丢租约。
 pub const HEARTBEAT_MS: u64 = 8_000;
@@ -182,6 +184,8 @@ pub struct NodeRecord {
 }
 
 /// 整个池一个：节点名册、证书公钥、配对请求、DEK 版本。
+/// 序列化是为了让 PoolDO 把名册持久化（文档 13 阶段 2）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PoolRegistry {
     pub nodes: BTreeMap<String, NodeRecord>,
     pub pending: BTreeMap<String, PairingRequest>,

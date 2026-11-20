@@ -8,16 +8,20 @@
 //! - alarm() 在租约过期后触发唯一的原子步骤 epoch+1 换持有人；
 //! - 仲裁逻辑直接复用 `jita_arbiter::LeaseArbiter`（同一套语义，本地故障注入已验证）。
 
+use jita_arbiter::coordinator_pool::CoordinatorPool;
 use jita_arbiter::{DO_RESTART_GRACE_MS, LEASE_TTL_MS, LeaseArbiter, LeaseState};
 use jita_protocol::coordinator::{
-    CoordinatorPath, HealthReply, RenewReply, RenewRequest, ReportRequest, SessionAction,
-    StatusReply, parse_path,
+    AUTH_HEADER, ApproveRequest, Auth, CoordinatorPath, HealthReply, JoinReply, JoinRequest,
+    PoolAction, PoolInitReply, PoolInitRequest, RevokeRequest, RenewReply, RenewRequest,
+    ReportRequest, SessionAction, StatusReply, VerifyAuthReply, parse_path, verify_auth,
 };
 use jita_protocol::Epoch;
 use serde_json::json;
 use worker::*;
 
 const SESSION_DO: &str = "SESSION_DO";
+const POOL_DO: &str = "POOL_DO";
+const SETUP_TOKEN_SECRET: &str = "SETUP_TOKEN";
 
 fn now_ms() -> u64 {
     js_sys::Date::now() as u64
@@ -29,17 +33,49 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     match parse_path(&path) {
         Some(CoordinatorPath::Health) => Response::from_json(&HealthReply::new(now_ms())),
         Some(CoordinatorPath::Session { id, .. }) => {
+            // 会话动作必须带签名：入口查 PoolDO 名册 + nonce，再用名册公钥验签。
+            // 不读 body，原请求直接转发给 SessionDO（body 完整性由 TLS 保证）。
+            if !authorized(&req, &env).await? {
+                return Response::error("未授权：节点不在名册、签名错误或请求重放", 401);
+            }
             let namespace = env.durable_object(SESSION_DO)?;
             let stub = namespace.id_from_name(&id)?.get_stub()?;
             // 转发原请求：DO 里再次 parse_path 得到动作，不会把动作吞进 id
             stub.fetch_with_request(req).await
         }
-        // PoolDO 在阶段 2 接入；先明确回 501，不静默落到状态查询
         Some(CoordinatorPath::Pool { .. }) => {
-            Response::error("PoolDO 尚未实现（文档 13 阶段 2）", 501)
+            let namespace = env.durable_object(POOL_DO)?;
+            let stub = namespace.id_from_name("pool")?.get_stub()?;
+            stub.fetch_with_request(req).await
         }
-        None => Response::error("未知路径：应为 /health、/s/{id}[/{action}]", 404),
+        None => Response::error("未知路径：应为 /health、/s/{id}[/{action}]、/pool/{action}", 404),
     }
+}
+
+/// 签名规范见 `jita_protocol::coordinator`：覆盖 method + path + ts + nonce。
+async fn authorized(req: &Request, env: &Env) -> Result<bool> {
+    let Some(raw) = req.headers().get(AUTH_HEADER)? else {
+        return Ok(false);
+    };
+    let Ok(auth) = serde_json::from_str::<Auth>(&raw) else {
+        return Ok(false);
+    };
+    let namespace = env.durable_object(POOL_DO)?;
+    let stub = namespace.id_from_name("pool")?.get_stub()?;
+    let url = format!(
+        "https://pool/pool/verify-auth/{}/{}/{}",
+        auth.node, auth.nonce, auth.ts
+    );
+    let mut resp = stub.fetch_with_str(&url).await?;
+    if resp.status_code() != 200 {
+        return Ok(false);
+    }
+    let reply: VerifyAuthReply = resp.json().await?;
+    if !reply.ok {
+        return Ok(false);
+    }
+    let method = format!("{:?}", req.method()).to_uppercase();
+    Ok(verify_auth(&auth, &method, &req.path(), now_ms(), &reply.public_key).is_ok())
 }
 
 /// 每个会话一个 SessionDO：租约与 epoch、各节点副本 seq。
@@ -180,3 +216,126 @@ impl DurableObject for SessionDo {
     }
 }
 
+
+/// 池级 DO：名册、配对、SETUP_TOKEN 引导、吊销、nonce 去重。
+/// 业务逻辑在 `jita_arbiter::coordinator_pool::CoordinatorPool`（纯 Rust、
+/// native 可测）；这里只做 DO 持久化与 HTTP 分派。
+#[durable_object]
+pub struct PoolDo {
+    state: State,
+    env: Env,
+}
+
+impl PoolDo {
+    async fn load(&self) -> Result<CoordinatorPool> {
+        let stored: Option<CoordinatorPool> = self.state.storage().get("pool").await?;
+        Ok(stored.unwrap_or_default())
+    }
+
+    async fn save(&self, pool: &CoordinatorPool) -> Result<()> {
+        self.state.storage().put("pool", pool).await?;
+        Ok(())
+    }
+
+    /// SETUP_TOKEN 是 Worker secret，不落盘。
+    fn setup_token(&self) -> String {
+        self.env
+            .secret(SETUP_TOKEN_SECRET)
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
+}
+
+fn reply<T: serde::Serialize>(value: T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(json!({ "ok": false }))
+}
+
+impl DurableObject for PoolDo {
+    fn new(state: State, env: Env) -> Self {
+        Self { state, env }
+    }
+
+    async fn fetch(&self, mut req: Request) -> Result<Response> {
+        let path = req.path();
+        let Some(CoordinatorPath::Pool { action }) = parse_path(&path) else {
+            return Response::error("PoolDO 只接受 /pool/{action}", 404);
+        };
+        let at = now_ms();
+        let mut pool = self.load().await?;
+        let out = match action {
+            PoolAction::Health => reply(HealthReply::new(at)),
+            PoolAction::Init => {
+                let body: PoolInitRequest = req.json().await?;
+                reply(match pool.init(&self.setup_token(), &body, at) {
+                    Ok(r) => r,
+                    Err(e) => PoolInitReply {
+                        ok: false,
+                        pool_id: String::new(),
+                        error: Some(e.to_string()),
+                    },
+                })
+            }
+            PoolAction::Join => {
+                let body: JoinRequest = req.json().await?;
+                reply(match pool.join(&body.node, &body.public_key) {
+                    Ok(code) => JoinReply {
+                        ok: true,
+                        code,
+                        error: None,
+                    },
+                    Err(e) => JoinReply {
+                        ok: false,
+                        code: String::new(),
+                        error: Some(e.to_string()),
+                    },
+                })
+            }
+            PoolAction::Approve => {
+                let body: ApproveRequest = req.json().await?;
+                reply(match pool.approve(&body.code) {
+                    Ok(()) => json!({"ok": true}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                })
+            }
+            PoolAction::Revoke => {
+                let body: RevokeRequest = req.json().await?;
+                reply(match pool.revoke(&body.node) {
+                    Ok(()) => json!({"ok": true}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                })
+            }
+            PoolAction::Nodes => reply(pool.nodes()),
+            PoolAction::VerifyAuth => {
+                // /pool/verify-auth/{node}/{nonce}/{ts}
+                let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+                let parsed = if parts.len() == 5 {
+                    parts[4].parse::<u64>().ok().map(|ts| (parts[2], parts[3], ts))
+                } else {
+                    None
+                };
+                match parsed {
+                    Some((node, nonce, ts)) => reply(match pool.verify_auth(node, nonce, ts, at) {
+                        Ok(public_key) => VerifyAuthReply {
+                            ok: true,
+                            public_key,
+                            error: None,
+                        },
+                        Err(e) => VerifyAuthReply {
+                            ok: false,
+                            public_key: String::new(),
+                            error: Some(e.to_string()),
+                        },
+                    }),
+                    None => reply(VerifyAuthReply {
+                        ok: false,
+                        public_key: String::new(),
+                        error: Some("verify-auth 路径缺少 node/nonce/ts".into()),
+                    }),
+                }
+            }
+        };
+        // verify_auth 会写 nonce，所有动作统一存回
+        self.save(&pool).await?;
+        Response::from_json(&out)
+    }
+}

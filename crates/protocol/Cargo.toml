@@ -9,3 +9,5 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 crc32fast = { workspace = true }
 thiserror = { workspace = true }
+# 应用层签名（文档 13 第 4 节）：纯 Rust、无随机数依赖，WASM 与 native 共用
+ed25519-dalek = { version = "2.1", default-features = false }

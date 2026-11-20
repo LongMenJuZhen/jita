@@ -15,3 +15,12 @@ new_sqlite_classes = ["SessionDo"]
 
 [build]
 command = "cargo install -q worker-build && worker-build --release"
+
+# 文档 13 阶段 2：PoolDO 存名册、配对请求、SETUP_TOKEN 引导状态、nonce。
+[[durable_objects.bindings]]
+name = "POOL_DO"
+class_name = "PoolDo"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["PoolDo"]
