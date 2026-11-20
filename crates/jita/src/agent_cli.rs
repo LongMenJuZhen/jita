@@ -1,12 +1,15 @@
 //! `jita agent list|show|tools|run`（文档 15 阶段 D）。
 //! 与 GUI 的「多机」页一样复用 `jita-agent` 的注册表；不自己造状态。
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::path::Path;
 
-use crate::cli::{AgentCommand, DevCommand};
+use crate::cli::{AgentCommand, DevCommand, PermissionCommand, SubtaskCommand};
 use jita_agent::definition::{AgentInfo, AgentRegistry};
+use jita_agent::permission::{
+    self, PermissionEffect, PermissionGate, PermissionRequest, PermissionRule, Reply,
+};
 use jita_agent::tools::Registry as ToolRegistry;
 
 fn load(project: &Path) -> AgentRegistry {
@@ -31,6 +34,99 @@ fn log_messages(dir: &std::path::Path, session: &str) -> Result<Vec<String>> {
         .iter()
         .map(|r| r.payload.to_string())
         .collect())
+}
+
+
+/// 文档 15 阶段 G：title / summary / compaction 的隐藏 agent 调真实模型
+/// （对齐 opencode：这三个 agent 会把提示词发给 LLM 而不是只做确定性 fallback）。
+/// 用 OpenAI 兼容端点，`ureq` 直连，不引入 goose 的 Message 构造依赖。
+/// 未配置 / 网络失败时明确降级到确定性结果，并在输出里写 `source` / `error`。
+struct Generated {
+    text: String,
+    source: &'static str,
+    model: Option<String>,
+    error: Option<String>,
+}
+
+fn generate(use_model: bool, prompt: &str, fallback: &str) -> Result<Generated> {
+    if !use_model {
+        return Ok(Generated {
+            text: fallback.to_owned(),
+            source: "fallback",
+            model: None,
+            error: None,
+        });
+    }
+    let cfg = match jita_session::provider::ProviderConfig::from_env() {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            return Ok(Generated {
+                text: fallback.to_owned(),
+                source: "fallback",
+                model: None,
+                error: Some("未配置模型提供方（--model 需要 JITA_PROVIDER_BASE_URL 或凭据页）".into()),
+            })
+        }
+        Err(e) => {
+            return Ok(Generated {
+                text: fallback.to_owned(),
+                source: "fallback",
+                model: None,
+                error: Some(e.to_string()),
+            })
+        }
+    };
+    let model_name = cfg.model.clone();
+    match model_complete(&cfg, prompt) {
+        Ok(text) => Ok(Generated {
+            text,
+            source: "model",
+            model: Some(model_name),
+            error: None,
+        }),
+        Err(e) => Ok(Generated {
+            text: fallback.to_owned(),
+            source: "fallback",
+            model: Some(model_name),
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+fn model_complete(cfg: &jita_session::provider::ProviderConfig, prompt: &str) -> Result<String> {
+    let url = format!("{}/v1/chat/completions", cfg.base_url.trim_end_matches('/'));
+    let body = json!({
+        "model": cfg.model,
+        "stream": false,
+        "messages": [
+            {"role": "system", "content": "Reply with only the requested output. No preamble, no markdown."},
+            {"role": "user", "content": prompt}
+        ]
+    });
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(60)))
+            .build(),
+    );
+    let mut req = agent
+        .post(&url)
+        .header("Content-Type", "application/json");
+    if !cfg.api_key.is_empty() {
+        req = req.header("Authorization", &format!("Bearer {}", cfg.api_key));
+    }
+    let mut resp = req.send_json(&body)?;
+    let status = resp.status().as_u16();
+    let v: serde_json::Value = resp.body_mut().read_json()?;
+    if !(200..300).contains(&status) || v.get("error").is_some() {
+        bail!("模型返回错误（HTTP {status}）：{}", v["error"]);
+    }
+    let text = v["choices"][0]["message"]["content"]
+        .as_str()
+        .context("模型响应缺少 choices[0].message.content")?
+        .trim()
+        .to_owned();
+    Ok(text)
 }
 
 fn describe(reg: &AgentRegistry, id: &str) -> Result<serde_json::Value> {
@@ -101,27 +197,37 @@ pub fn run(command: AgentCommand) -> Result<()> {
             println!("{}", json!({ "count": names.len(), "tools": names }));
             Ok(())
         }
-        AgentCommand::Title { session, dir } => {
+        AgentCommand::Title { session, dir, model } => {
             let messages = log_messages(&dir, &session)?;
             let first = messages.first().map(String::as_str).unwrap_or("");
+            let prompt = jita_agent::session::title_prompt(first);
+            let g = generate(model, &prompt, &jita_agent::session::title_from(first))?;
             println!(
                 "{}",
                 json!({
                     "session": session,
-                    "title": jita_agent::session::title_from(first),
-                    "prompt": jita_agent::session::title_prompt(first),
+                    "title": g.text,
+                    "source": g.source,
+                    "model": g.model,
+                    "error": g.error,
+                    "prompt": prompt,
                 })
             );
             Ok(())
         }
-        AgentCommand::Summary { session, dir } => {
+        AgentCommand::Summary { session, dir, model } => {
             let messages = log_messages(&dir, &session)?;
+            let prompt = jita_agent::session::summary_prompt(&messages);
+            let g = generate(model, &prompt, &jita_agent::session::summary_from(&messages))?;
             println!(
                 "{}",
                 json!({
                     "session": session,
-                    "summary": jita_agent::session::summary_from(&messages),
-                    "prompt": jita_agent::session::summary_prompt(&messages),
+                    "summary": g.text,
+                    "source": g.source,
+                    "model": g.model,
+                    "error": g.error,
+                    "prompt": prompt,
                 })
             );
             Ok(())
@@ -130,14 +236,20 @@ pub fn run(command: AgentCommand) -> Result<()> {
             session,
             dir,
             max_chars,
+            model,
         } => {
             let messages = log_messages(&dir, &session)?;
+            let prompt = jita_agent::session::compaction_prompt(&messages);
+            let g = generate(model, &prompt, &jita_agent::session::compact(&messages, max_chars))?;
             println!(
                 "{}",
                 json!({
                     "session": session,
-                    "compaction": jita_agent::session::compact(&messages, max_chars),
-                    "prompt": jita_agent::session::compaction_prompt(&messages),
+                    "compaction": g.text,
+                    "source": g.source,
+                    "model": g.model,
+                    "error": g.error,
+                    "prompt": prompt,
                 })
             );
             Ok(())
@@ -166,6 +278,175 @@ pub fn run(command: AgentCommand) -> Result<()> {
                 browser_seed: None,
                 provider: false,
             })
+        }
+        AgentCommand::Permission { command } => run_permission(command),
+        AgentCommand::Subtask { command } => run_subtask(command),
+    }
+}
+
+fn add_rule(path: &Path, action: String, resource: String, effect: PermissionEffect) -> Result<()> {
+    let mut rules = permission::load_saved(path);
+    rules.push(PermissionRule::new(action.clone(), resource.clone(), effect));
+    permission::save_saved(path, &rules)?;
+    println!(
+        "{}",
+        json!({ "saved": true, "action": action, "resource": resource, "effect": effect })
+    );
+    Ok(())
+}
+
+/// 文档 15 阶段 G：权限批准闭环。GUI/子进程的 Ask 请求落进会话日志，
+/// 用户在这里回复 once / always / reject；always 会持久化到 saved_path()。
+fn run_permission(command: PermissionCommand) -> Result<()> {
+    let path = permission::saved_path();
+    match command {
+        PermissionCommand::List { session, dir } => {
+            let saved = permission::load_saved(&path);
+            let mut pending = Vec::new();
+            if let (Some(s), Some(d)) = (session, dir) {
+                let p = jita_core::log_path(&d, &s);
+                if let Ok(rp) = jita_core::session_log::replay(&p) {
+                    for r in &rp.records {
+                        if let Some(perm) = r.payload.get("permission") {
+                            pending.push(perm.clone());
+                        }
+                    }
+                }
+            }
+            println!(
+                "{}",
+                json!({
+                    "path": path.display().to_string(),
+                    "saved": saved,
+                    "pending_count": pending.len(),
+                    "pending": pending,
+                })
+            );
+            Ok(())
+        }
+        PermissionCommand::Allow { action, resource } => {
+            add_rule(&path, action, resource, PermissionEffect::Allow)
+        }
+        PermissionCommand::Deny { action, resource } => {
+            add_rule(&path, action, resource, PermissionEffect::Deny)
+        }
+        PermissionCommand::Remove { action, resource } => {
+            let mut rules = permission::load_saved(&path);
+            let before = rules.len();
+            rules.retain(|r| !(r.action == action && r.resource == resource));
+            permission::save_saved(&path, &rules)?;
+            println!(
+                "{}",
+                json!({ "removed": before - rules.len(), "remaining": rules.len() })
+            );
+            Ok(())
+        }
+        PermissionCommand::Reply {
+            id,
+            reply,
+            session,
+            dir,
+        } => {
+            let p = jita_core::log_path(&dir, &session);
+            let rp = jita_core::session_log::replay(&p)?;
+            let perm = rp
+                .records
+                .iter()
+                .find_map(|r| r.payload.get("permission"))
+                .filter(|v| v["id"].as_str() == Some(id.as_str()))
+                .cloned()
+                .with_context(|| format!("找不到待批准请求 {id}"))?;
+            let req = PermissionRequest {
+                id: perm["id"].as_str().unwrap_or(&id).to_owned(),
+                action: perm["action"].as_str().unwrap_or("*").to_owned(),
+                resources: perm["resources"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                message: perm["message"].as_str().unwrap_or("").to_owned(),
+            };
+            let reply = match reply.as_str() {
+                "once" => Reply::Once,
+                "always" => Reply::Always,
+                "reject" => Reply::Reject,
+                _ => anyhow::bail!("reply 必须是 once / always / reject"),
+            };
+            let mut gate = PermissionGate::with_saved(vec![], permission::load_saved(&path));
+            let decision = gate.reply_persist(&req, reply, &path)?;
+            println!(
+                "{}",
+                json!({ "id": id, "reply": reply, "decision": format!("{decision:?}") })
+            );
+            Ok(())
+        }
+    }
+}
+
+fn read_subtasks(path: &Path) -> Result<Vec<serde_json::Value>> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    Ok(text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .collect())
+}
+
+/// 文档 15 阶段 G：task 工具登记的子任务在这里真正启动子会话
+/// （复用 run_gdk：同一套会话日志、意图/完成记录与重做规则）。
+fn run_subtask(command: SubtaskCommand) -> Result<()> {
+    match command {
+        SubtaskCommand::List { dir } => {
+            let items = read_subtasks(&dir.join("subtasks.jsonl"))?;
+            println!("{}", json!({ "count": items.len(), "subtasks": items }));
+            Ok(())
+        }
+        SubtaskCommand::Run {
+            dir,
+            workspace,
+            index,
+            steps,
+        } => {
+            let items = read_subtasks(&dir.join("subtasks.jsonl"))?;
+            let item = items
+                .get(index)
+                .with_context(|| format!("没有第 {index} 个子任务（共 {} 个）", items.len()))?;
+            let agent = item["subagent"].as_str().unwrap_or("general").to_owned();
+            let prompt = item["prompt"].as_str().unwrap_or("").to_owned();
+            let session = format!("sub-{index}");
+            // SAFETY: main 分发阶段，尚未创建线程；子会话从这些环境变量读 agent / kickoff。
+            unsafe { std::env::set_var("JITA_AGENT", &agent) };
+            unsafe { std::env::set_var("JITA_PROVIDER_PROMPT", &prompt) };
+            // 直接跑 run_gdk 而不是 dev::run（后者会额外打印一行 report，
+            // 破坏 CLI「一条命令一行 JSON」的约定）。
+            let report = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(jita_session::gdk::run_gdk(&jita_session::M0Config {
+                    dir: dir.clone(),
+                    session_id: session.clone(),
+                    workspace,
+                    steps,
+                    step_delay_ms: 0,
+                    checkpoints: false,
+                    container: false,
+                    browser: false,
+                    browser_seed: None,
+                    provider: false,
+                }))?;
+            println!(
+                "{}",
+                json!({
+                    "session": session,
+                    "subagent": agent,
+                    "started": true,
+                    "tool_calls": report.tool_calls,
+                    "final_seq": report.final_seq,
+                })
+            );
+            Ok(())
         }
     }
 }

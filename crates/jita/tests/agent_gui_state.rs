@@ -101,3 +101,4 @@ fn timeline_projects_permission_todo_and_hook_cards_from_session_log() {
     assert!(rows.iter().any(|r| matches!(r, TimelineRow::Hook(t) if t.contains("tool.before"))));
     let _ = std::fs::remove_dir_all(&dir);
 }
+

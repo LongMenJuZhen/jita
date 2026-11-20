@@ -312,8 +312,8 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             status,
             action,
             resource,
-        } => container(
-            row![
+        } => {
+            let mut r = row![
                 text(format!("权限 · {status}"))
                     .size(fs::META)
                     .color(c::WARN),
@@ -323,12 +323,24 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
                 Space::new().width(Length::Fill),
             ]
             .spacing(sp::S2)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([sp::S2, sp::S3])
-        .style(approval_style)
-        .into(),
+            .align_y(Alignment::Center);
+            if status == "待批准" {
+                // 文档 15 阶段 G：点「总是允许」把规则持久化，重跑任务即放行
+                r = r.push(
+                    button(text("总是允许").size(fs::META))
+                        .on_press(Message::PermissionAlways {
+                            action: action.clone(),
+                            resource: resource.clone(),
+                        })
+                        .style(outline_button),
+                );
+            }
+            container(r)
+                .width(Length::Fill)
+                .padding([sp::S2, sp::S3])
+                .style(approval_style)
+                .into()
+        }
         TimelineRow::Todo(items) => {
             let mut col = column![text("待办").size(fs::SMALL).color(c::TEXT_2)].spacing(sp::S1);
             for (status, content) in items {

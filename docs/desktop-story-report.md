@@ -94,3 +94,16 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | F4 hooks 运行时接线 | Build agent 下 `keyboard_type write files now` → `Return`（`JITA_AGENT_HOOKS=1`） | 时间线每个 `write_file gdk-step-N.txt → 11 bytes` 后紧跟一行 `hooks · [hook] tool.before write_file · [hook] tool.after write_file (36 chars)`，6 步全部可见；「任务已结束」 | `21-hooks-timeline.png` |
 
 补充可见证据（已通过）：`cargo test -p jita --test agent_gui_state`（3 项：注册表/选择/提及、@ 补全与 PickMention、权限/todo/hooks 卡片的时间线投影）、`cargo test -p jita --test agent_runtime`（7 项，含 hooks 落盘与默认不新增记录）、`cargo test -p jita-session`（5 项，含 hooks 总线与 agent 级模型参数）、`cargo test --workspace` 153/0。权限卡片与 todo 看板由「手工构造会话日志 → `NodeHandle::timeline()`」的单测覆盖（脚本模式不产生这两类记录）。
+
+
+## agent 阶段 G 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-g-gui-home`，启动时 `JITA_AGENT=gatekeeper`；自定义 agent 在 `.config/jita/agent/gatekeeper.md` 里把 `write` 设为 `ask`）。截图见 `docs/story-shots/22`–`23`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| G1 权限询问卡片 | `Ctrl+N` 建会话 → composer 输入 `write files now` → `Return` | 时间线渲染 6 张「权限 · 待批准 write · gdk-step-N.txt」琥珀卡片，每张带「总是允许」按钮；状态带芯片 `gatekeeper ⌘⇧A` | `22-permission-ask-cards.png` |
+| G2 点「总是允许」 | `mouse_click` 第一张卡片的按钮 | notice「已保存「总是允许 write gdk-step-0.txt」· 重跑任务即放行」；`~/.config/jita/permission.json` 落盘一条 `{action: write, resource: gdk-step-0.txt, effect: allow}` | `23-permission-always-saved.png` |
+| G3 批准闭环生效 | 同 HOME 新会话 `s2` 跑 `dev agent-run --steps 1` | 日志从 `permission` 记录变为 `INTENT`/`RESULT`（`tool_calls=1`），即规则被 `AgentRuntime` 加载后放行写工具 | 命令输出（非截图） |
+
+补充可见证据（已通过）：`cargo test -p jita --test agent_runtime`（11 项，含完整「ask → always reply → 重跑放行」端到端、`subtask run` 真实子会话、`--model` 走 mock LLM 端点）、`cargo test -p jita --test permission_gui`（GUI 按钮落盘）、`cargo test --workspace` 159/0。

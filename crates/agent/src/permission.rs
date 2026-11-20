@@ -5,6 +5,7 @@
 //! 未匹配到任何规则时默认 `ask`（不静默放行）。
 
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,6 +155,35 @@ pub enum Decision {
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// 用户「总是允许」规则的持久化文件（对齐 opencode `core/permission/saved.ts`）。
+/// 与 agent/command/skill 同在 `~/.config/jita/`；无 HOME 时退回项目 `.jita/`。
+pub fn saved_path() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home)
+            .join(".config")
+            .join("jita")
+            .join("permission.json")
+    } else {
+        PathBuf::from(".jita").join("permission.json")
+    }
+}
+
+pub fn load_saved(path: &Path) -> Ruleset {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Ruleset>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_saved(path: &Path, rules: &Ruleset) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(rules)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(path, text)
+}
+
 /// 权限闸门：把 agent 规则 + 用户「总是允许」的保存规则合并后求值。
 #[derive(Clone, Debug)]
 pub struct PermissionGate {
@@ -167,6 +197,11 @@ impl PermissionGate {
             rules,
             saved: Vec::new(),
         }
+    }
+
+    /// 用已持久化的「总是允许」规则构造闸门（重启 / 新会话后仍生效）。
+    pub fn with_saved(rules: Ruleset, saved: Ruleset) -> Self {
+        Self { rules, saved }
     }
 
     pub fn effect(&self, action: &str, resource: &str) -> PermissionEffect {
@@ -194,7 +229,7 @@ impl PermissionGate {
         }
     }
 
-    /// 处理用户的批准回复；`always` 会持久化一条 allow 规则。
+    /// 处理用户的批准回复；`always` 会持久化一条 allow 规则（内存）。
     pub fn reply(&mut self, request: &PermissionRequest, reply: Reply) -> Decision {
         match reply {
             Reply::Once => Decision::Allow,
@@ -210,6 +245,21 @@ impl PermissionGate {
                 Decision::Allow
             }
         }
+    }
+
+    /// 文档 15 阶段 G：处理回复并把 `always` 规则落盘到 `path`。
+    /// 运行时 GDK 子进程与 GUI 主进程靠这个文件传递批准结果。
+    pub fn reply_persist(
+        &mut self,
+        request: &PermissionRequest,
+        reply: Reply,
+        path: &Path,
+    ) -> std::io::Result<Decision> {
+        let decision = self.reply(request, reply);
+        if matches!(reply, Reply::Always) {
+            save_saved(path, &self.saved)?;
+        }
+        Ok(decision)
     }
 }
 
@@ -268,6 +318,49 @@ mod tests {
         assert_eq!(expand_home("$HOME/secret", home), "/home/lmz/secret");
         assert_eq!(expand_home("~", home), "/home/lmz");
         assert_eq!(expand_home("src/*.rs", home), "src/*.rs");
+    }
+
+
+    #[test]
+    fn reply_always_persists_rules_and_reloads_into_new_gate() {
+        let dir = std::env::temp_dir().join(format!("jita-perm-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("permission.json");
+        let req = PermissionRequest {
+            id: "per_1".into(),
+            action: "shell".into(),
+            resources: vec!["*".into()],
+            message: "允许？".into(),
+        };
+        let mut gate = PermissionGate::with_saved(vec![], vec![]);
+        assert_eq!(gate.effect("shell", "anything"), PermissionEffect::Ask);
+        assert_eq!(
+            gate.reply_persist(&req, Reply::Always, &path).unwrap(),
+            Decision::Allow
+        );
+        assert!(path.exists(), "always 应落盘");
+        let loaded = load_saved(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].action, "shell");
+        // 重新构造闸门（模拟重启/新会话）后规则仍生效
+        let gate2 = PermissionGate::with_saved(vec![], loaded);
+        assert_eq!(gate2.effect("shell", "rm -rf /"), PermissionEffect::Allow);
+        // reject / once 不新增持久规则
+        let mut gate3 = PermissionGate::with_saved(vec![], vec![]);
+        assert_eq!(
+            gate3.reply_persist(&req, Reply::Reject, &path).unwrap(),
+            Decision::Deny
+        );
+        assert_eq!(
+            gate3.reply_persist(&req, Reply::Once, &path).unwrap(),
+            Decision::Allow
+        );
+        assert_eq!(load_saved(&path).len(), 1);
+        // 损坏文件安全降级为空
+        std::fs::write(&path, "not json").unwrap();
+        assert!(load_saved(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

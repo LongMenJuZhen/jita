@@ -75,10 +75,14 @@ impl AgentRuntime {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| registry.default_id.clone());
         let agent = registry.resolve(Some(&id));
-        let gate = PermissionGate::new(
+        // 文档 15 阶段 G：合并用户在 GUI/CLI 里保存的「总是允许」规则，
+        // 重启或新会话后依然生效（对齐 opencode permission/saved.ts）。
+        let saved = jita_agent::permission::load_saved(&jita_agent::permission::saved_path());
+        let gate = PermissionGate::with_saved(
             agent
                 .map(|a| a.permissions.clone())
                 .unwrap_or_else(jita_agent::default_rules),
+            saved,
         );
         let mut hooks = HookBus::with_defaults();
         let hooks_to_log = std::env::var("JITA_AGENT_HOOKS").is_ok();

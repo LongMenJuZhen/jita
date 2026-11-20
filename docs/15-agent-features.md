@@ -56,6 +56,11 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
    agent 级 `model`/`variant`/`temperature`/`top_p`/`steps`/`request_headers`/`request_body`
    覆盖 provider 与推理步数；GUI 补 Tab 切换主 agent、`@` 补全（hidden 不进补全）、
    权限卡片、todo 看板、hooks 反馈行。
+7. **G 交互闭环**：权限批准闭环（`once`/`always`/`reject` 持久化到
+   `~/.config/jita/permission.json`，`jita agent permission list|allow|deny|remove|reply`，
+   GUI 权限卡片「总是允许」按钮，重启/新会话加载规则后放行）；
+   `task` 工具登记子任务到 `subtasks.jsonl` + `jita agent subtask list|run` 真实启动子会话；
+   `title`/`summary`/`compact` 用 `--model` 接 OpenAI 兼容端点（未配置显式 fallback）。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -64,7 +69,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
 
-## 6. 实现状态与证据（阶段 A–F）
+## 6. 实现状态与证据（阶段 A–G）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -78,14 +83,15 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | hooks 运行时（tool.before/after、permission.ask 落盘）+ agent 级模型参数（model/variant/temperature/top_p/steps/headers/body） | `cargo test -p jita-session agent_runtime::tests` / `provider::tests`；`cargo test -p jita --test agent_runtime`（hooks 落盘 / 默认不新增记录 2 项） |
 | CLI / 真实会话接入（list/show/tools/run、plan 拒绝写、build 脚本循环、agent run） | `cargo test -p jita --test agent_runtime`（共 7 项） |
 | GUI 状态（注册表/选择/@ 提及、@ 补全/PickMention、权限/todo/hooks 卡片时间线投影） | `cargo test -p jita --test agent_gui_state`（3 项）+ 真窗口截图 `docs/story-shots/17`–`21` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **153 passed / 0 failed** |
+| 权限批准闭环（持久规则 + reply + GUI 按钮 + 重跑放行）、task 真实子会话、title/summary/compact 调模型 | `cargo test -p jita-agent permission::tests`（7 项）、`cargo test -p jita --test agent_runtime`（11 项，含 `permission_ask_then_always_reply_allows_rerun`、`subtask_list_and_run_starts_a_real_child_session`、`title_summary_compact_use_real_model_and_fallback_explicitly`）、`cargo test -p jita --test permission_gui`（1 项） |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **159 passed / 0 failed** |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
 - `webfetch` / `websearch` / `image-generate` / `video-generate`：无外部服务时**明确报错**而不是静默成功；单机离线仍可用脚本模式（这是 jita 的设计目标）。
 - `codemode`：opencode 执行模型写的 TypeScript；Rust 版返回工具契约与调用计划（不引入 JS 运行时），由会话层逐个执行并写日志。
 - `task` / `subagent`：登记子任务并校验 agent 类型；真实子会话循环由 `jita-session` 的 `run_gdk` 复用（同一套会话日志与重做规则）。
-- `title` / `summary` / `compaction`：提供 opencode 的提示词 + 确定性 fallback；有模型时由会话层调模型，结果写回 `*.hlog`（替补不用重算）。
+- `title` / `summary` / `compaction`：提供 opencode 的提示词 + 确定性 fallback；`--model` 时用配置的 OpenAI 兼容端点调模型（未配置/失败显式降级）；结果由 CLI 返回，不写回 `*.hlog`（会话日志仍只存原始消息）。
 - `artifact` / `automation` / `mcp-events`：登记/读取工作区 `.jita/` 下的结构化记录，不依赖云端。
 - MCP：`mcp.json` 配置 + stdio JSON-RPC 客户端（`initialize` / `tools/list` / `tools/call`，含真实 mock server 端到端测试）；未接 HTTP/远程 MCP transport（需要真实服务端）。
 - 会话真相仍在 `*.hlog`；所有 agent 输出都走文档 02 的意图/完成记录。
@@ -94,4 +100,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 
 - **阶段 D/E**：GUI「`Ctrl+Shift+A` agent 选择浮层」已用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成：打开浮层、切换主 agent 到 Plan、`@general` 提及路由到子 agent（状态带芯片 General、任务下发运行中）；`Ctrl+N` 新建会话一并验证。截图 `docs/story-shots/12`–`16`。
 - **阶段 F**：Tab 切换主 agent（Build↔Plan）、`@gen` 补全浮层（列出 `@general`，hidden 不进补全）、Tab 选中把 draft 换成 `@general `、`JITA_AGENT_HOOKS=1` 下时间线逐工具渲染 hooks 反馈行。截图 `docs/story-shots/17`–`21`。
+- **阶段 G**：自定义 `gatekeeper` agent（`write: ask`）下，时间线渲染 6 张「权限 · 待批准」卡片，
+  点「总是允许」出现 notice 且 `permission.json` 落盘；同 HOME 新会话的日志从
+  `permission` 变成 `INTENT`/`RESULT`（`tool_calls=1`）——批准闭环可见。截图 `docs/story-shots/22`–`23`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

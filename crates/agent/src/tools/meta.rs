@@ -194,6 +194,20 @@ impl Tool for TaskTool {
             "parent_session": ctx.session_id,
             "status": "registered",
         });
+        // 文档 15 阶段 G：登记到会话目录的 subtasks.jsonl，
+        // `jita agent subtask list|run` 据此真正起子会话（复用 run_gdk）。
+        let path = ctx.session_dir.join("subtasks.jsonl");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "{record}");
+        }
         Ok(ToolResult::json(
             format!("task {}", agent.id),
             record,
@@ -501,6 +515,12 @@ mod tests {
             .unwrap();
         assert_eq!(t.structured["subagent"], "explore");
         assert_eq!(t.structured["status"], "registered");
+        // 阶段 G：子任务登记到会话目录，供 CLI 真正启动子会话
+        let queue = std::fs::read_to_string(ctx.session_dir.join("subtasks.jsonl")).unwrap();
+        assert!(
+            queue.contains(r#""subagent":"explore""#),
+            "登记文件：{queue}"
+        );
         assert!(reg
             .execute(
                 "task",

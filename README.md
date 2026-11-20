@@ -16,6 +16,9 @@ cargo run -- status            # 本机会话列表（driver / epoch / last_seq�
 cargo run -- cloud status       # 多机接入状态（单机 / coordinator / 名册）
 cargo run -- dev coordinator-sim --port 8787   # 本地模拟 coordinator（不依赖 Cloudflare）
 cargo run -- agent list                        # 内置/自定义 agent、权限与工具
+cargo run -- agent permission list             # 权限规则与待批准请求（allow/deny/reply）
+cargo run -- agent subtask list --dir DIR      # task 工具登记的子任务（run 可真实起子会话）
+cargo run -- agent title --session S --dir DIR --model   # 用真实模型生成会话标题
 cargo build -p jita --no-default-features   # 无图形依赖的构建（服务器 / 容器）
 ```
 

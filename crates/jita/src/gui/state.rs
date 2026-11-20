@@ -207,6 +207,8 @@ pub enum Message {
     OpenAgentSelect,
     SelectAgent(String),
     PickMention(String),
+    /// 文档 15 阶段 G：权限卡片「总是允许」→ 持久化 allow 规则
+    PermissionAlways { action: String, resource: String },
     CloudToken(String),
     CloudToggleToken,
     CloudJoinUrl(String),
@@ -261,6 +263,24 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.draft.push(' ');
             }
             state.mentions.clear();
+            Task::none()
+        }
+        Message::PermissionAlways { action, resource } => {
+            let path = jita_agent::permission::saved_path();
+            let mut rules = jita_agent::permission::load_saved(&path);
+            rules.push(jita_agent::permission::PermissionRule::new(
+                action.clone(),
+                resource.clone(),
+                jita_agent::permission::PermissionEffect::Allow,
+            ));
+            match jita_agent::permission::save_saved(&path, &rules) {
+                Ok(()) => {
+                    state.notice = Some(format!(
+                        "已保存「总是允许 {action} {resource}」· 重跑任务即放行"
+                    ))
+                }
+                Err(e) => state.notice = Some(format!("保存权限规则失败：{e}")),
+            }
             Task::none()
         }
         Message::Submit => submit(state),

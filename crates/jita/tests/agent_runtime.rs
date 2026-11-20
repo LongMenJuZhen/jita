@@ -244,3 +244,233 @@ fn hooks_do_not_add_records_by_default() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn permission_rules_crud_via_cli() -> Result<()> {
+    let root = tmp();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home)?;
+    let bin = env!("CARGO_BIN_EXE_jita");
+
+    let out = Command::new(bin)
+        .args(["agent", "permission", "allow", "shell", "*"])
+        .env("HOME", &home)
+        .output()?;
+    assert!(out.status.success());
+    let out = Command::new(bin)
+        .args(["agent", "permission", "list"])
+        .env("HOME", &home)
+        .output()?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(v["saved"][0]["action"], "shell");
+    assert_eq!(v["saved"][0]["effect"], "allow");
+    assert!(home.join(".config/jita/permission.json").exists());
+
+    let out = Command::new(bin)
+        .args(["agent", "permission", "remove", "shell", "*"])
+        .env("HOME", &home)
+        .output()?;
+    assert!(out.status.success());
+    let out = Command::new(bin)
+        .args(["agent", "permission", "list"])
+        .env("HOME", &home)
+        .output()?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert!(v["saved"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn permission_ask_then_always_reply_allows_rerun() -> Result<()> {
+    let root = tmp();
+    let home = root.join("home");
+    let sessions = root.join("sessions");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(home.join(".config/jita/agent"))?;
+    std::fs::create_dir_all(&sessions)?;
+    std::fs::create_dir_all(&ws)?;
+    // 自定义 agent：write 工具保留在清单里，但权限是 ask
+    std::fs::write(
+        home.join(".config/jita/agent/gatekeeper.md"),
+        "---\ndescription: asks before writes\nmode: primary\npermission:\n  write: ask\n---\nAsk first\n",
+    )?;
+    let bin = env!("CARGO_BIN_EXE_jita");
+
+    // 第一次：ask 拦住，日志里留下 permission 记录，0 次工具完成
+    let out = Command::new(bin)
+        .args([
+            "dev", "agent-run", "--session", "s1", "--dir",
+            sessions.to_str().unwrap(), "--workspace", ws.to_str().unwrap(),
+            "--steps", "1",
+        ])
+        .env("HOME", &home)
+        .env("JITA_AGENT", "gatekeeper")
+        .output()?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let out = Command::new(bin)
+        .args([
+            "agent", "permission", "list", "--session", "s1", "--dir",
+            sessions.to_str().unwrap(),
+        ])
+        .env("HOME", &home)
+        .output()?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert!(v["pending_count"].as_u64().unwrap() >= 1, "应有待批准请求：{v}");
+    let id = v["pending"][0]["id"].as_str().unwrap().to_owned();
+
+    // 用户回 always → 规则落盘
+    let out = Command::new(bin)
+        .args([
+            "agent", "permission", "reply", &id, "--reply", "always",
+            "--session", "s1", "--dir", sessions.to_str().unwrap(),
+        ])
+        .env("HOME", &home)
+        .output()?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["decision"], "Allow");
+
+    // 重跑（新会话）：加载持久规则后 write 被放行
+    let out = Command::new(bin)
+        .args([
+            "dev", "agent-run", "--session", "s2", "--dir",
+            sessions.to_str().unwrap(), "--workspace", ws.to_str().unwrap(),
+            "--steps", "1",
+        ])
+        .env("HOME", &home)
+        .env("JITA_AGENT", "gatekeeper")
+        .output()?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["tool_calls"], 1, "批准后应放行工具：{report}");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn subtask_list_and_run_starts_a_real_child_session() -> Result<()> {
+    let root = tmp();
+    let home = root.join("home");
+    let sessions = root.join("sessions");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(&sessions)?;
+    std::fs::create_dir_all(&ws)?;
+    // 模拟 task 工具登记的子任务
+    std::fs::write(
+        sessions.join("subtasks.jsonl"),
+        "{\"subagent\":\"general\",\"description\":\"搜索\",\"prompt\":\"find foo\",\"parent_session\":\"s1\",\"status\":\"registered\"}\n",
+    )?;
+    let bin = env!("CARGO_BIN_EXE_jita");
+
+    let out = Command::new(bin)
+        .args(["agent", "subtask", "list", "--dir", sessions.to_str().unwrap()])
+        .env("HOME", &home)
+        .output()?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["count"], 1);
+    assert_eq!(v["subtasks"][0]["subagent"], "general");
+
+    let out = Command::new(bin)
+        .args([
+            "agent", "subtask", "run", "--dir", sessions.to_str().unwrap(),
+            "--workspace", ws.to_str().unwrap(), "--index", "0", "--steps", "2",
+        ])
+        .env("HOME", &home)
+        .output()?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["subagent"], "general");
+    assert_eq!(v["session"], "sub-0");
+    // 子会话产生了自己的会话日志（真实跑过 run_gdk）
+    assert!(sessions.join("sub-0.hlog").exists(), "子会话日志应存在");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn title_summary_compact_use_real_model_and_fallback_explicitly() -> Result<()> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let root = tmp();
+    let home = root.join("home");
+    let sessions = root.join("sessions");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(&sessions)?;
+    std::fs::create_dir_all(&ws)?;
+    let bin = env!("CARGO_BIN_EXE_jita");
+
+    // 先造一个带消息的会话日志（title/summary/compact 从这里读）
+    let out = Command::new(bin)
+        .args([
+            "dev", "agent-run", "--session", "s1", "--dir",
+            sessions.to_str().unwrap(), "--workspace", ws.to_str().unwrap(),
+            "--steps", "1",
+        ])
+        .env("HOME", &home)
+        .env("JITA_AGENT", "build")
+        .output()?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // 最小 OpenAI 兼容 mock：3 次请求都返回固定 completion
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    std::thread::spawn(move || {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"choices":[{"message":{"content":"MODEL-RESULT"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let base = format!("http://{addr}");
+
+    for (sub, field) in [
+        ("title", "title"),
+        ("summary", "summary"),
+        ("compact", "compaction"),
+    ] {
+        let out = Command::new(bin)
+            .args([
+                "agent", sub, "--session", "s1", "--dir",
+                sessions.to_str().unwrap(), "--model",
+            ])
+            .env("HOME", &home)
+            .env("JITA_PROVIDER_BASE_URL", &base)
+            .env("JITA_PROVIDER_MODEL", "mock-model")
+            .output()?;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let v: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(v["source"], "model", "{sub} 应走真实模型：{v}");
+        assert_eq!(v[field], "MODEL-RESULT", "{sub} 内容：{v}");
+        assert_eq!(v["model"], "mock-model");
+    }
+
+    // 未配置模型时明确降级（离线可用，不静默成功）
+    let out = Command::new(bin)
+        .args([
+            "agent", "title", "--session", "s1", "--dir",
+            sessions.to_str().unwrap(), "--model",
+        ])
+        .env("HOME", &home)
+        .env_remove("JITA_PROVIDER_BASE_URL")
+        .env_remove("JITA_PROVIDER_MODEL")
+        .output()?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["source"], "fallback");
+    assert!(v["error"].as_str().unwrap_or("").contains("未配置"), "{v}");
+    assert!(!v["title"].as_str().unwrap_or("").is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

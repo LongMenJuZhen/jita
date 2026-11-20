@@ -80,6 +80,9 @@ pub enum AgentCommand {
         session: String,
         #[arg(long)]
         dir: PathBuf,
+        /// 用配置的真实模型生成（否则确定性 fallback）
+        #[arg(long)]
+        model: bool,
     },
     /// 生成 PR 式会话摘要
     Summary {
@@ -87,6 +90,9 @@ pub enum AgentCommand {
         session: String,
         #[arg(long)]
         dir: PathBuf,
+        /// 用配置的真实模型生成（否则确定性 fallback）
+        #[arg(long)]
+        model: bool,
     },
     /// 压缩会话上下文（早期消息折叠、最近消息保留）
     Compact {
@@ -96,6 +102,66 @@ pub enum AgentCommand {
         dir: PathBuf,
         #[arg(long, default_value_t = 8000)]
         max_chars: usize,
+        /// 用配置的真实模型生成（否则确定性折叠）
+        #[arg(long)]
+        model: bool,
+    },
+    /// 权限规则与待批准请求（文档 15 阶段 G）
+    Permission {
+        #[command(subcommand)]
+        command: PermissionCommand,
+    },
+    /// 子任务（task 工具登记）列表与真实子会话
+    Subtask {
+        #[command(subcommand)]
+        command: SubtaskCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PermissionCommand {
+    /// 列出持久规则；给了 --session/--dir 时一并列出会话日志里的待批准请求
+    List {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// 添加一条持久化 allow 规则（「总是允许」）
+    Allow { action: String, resource: String },
+    /// 添加一条持久化 deny 规则
+    Deny { action: String, resource: String },
+    /// 删除匹配的持久规则
+    Remove { action: String, resource: String },
+    /// 回复一个待批准请求：once / always / reject
+    Reply {
+        id: String,
+        #[arg(long, default_value = "once")]
+        reply: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SubtaskCommand {
+    /// 列出 task 工具登记的子任务
+    List {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 用登记的子 agent 真实启动一个子会话（复用 GDK 循环）
+    Run {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        index: usize,
+        #[arg(long, default_value_t = 3)]
+        steps: usize,
     },
 }
 
