@@ -174,3 +174,73 @@ fn agent_run_command_sets_the_agent() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn hooks_feedback_lands_in_session_log_when_enabled() -> Result<()> {
+    let root = tmp();
+    std::fs::create_dir_all(root.join("sessions"))?;
+    std::fs::create_dir_all(root.join("ws"))?;
+    let out = Command::new(env!("CARGO_BIN_EXE_jita"))
+        .args([
+            "dev", "agent-run", "--session", "s1", "--dir",
+            root.join("sessions").to_str().unwrap(),
+            "--workspace", root.join("ws").to_str().unwrap(),
+            "--steps", "2",
+        ])
+        .env("HOME", root.join("home"))
+        .env("JITA_AGENT", "build")
+        .env("JITA_AGENT_HOOKS", "1")
+        .output()?;
+    assert!(
+        out.status.success(),
+        "hooks 开启时会话应正常：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tui = Command::new(env!("CARGO_BIN_EXE_jita"))
+        .args([
+            "dev", "tui", "--session", "s1", "--dir",
+            root.join("sessions").to_str().unwrap(),
+        ])
+        .env("HOME", root.join("home"))
+        .output()?;
+    let s = String::from_utf8_lossy(&tui.stdout);
+    assert!(s.contains("[hook] tool.before"), "应有 tool.before 反馈：{s}");
+    assert!(s.contains("[hook] tool.after"), "应有 tool.after 反馈：{s}");
+    assert!(s.contains("CLIENT"), "hook 应作为 ClientInstruction 落盘：{s}");
+    // GUI 时间线把 hook 记录投影成 Hook 行
+    let timeline = jita::gui::node::NodeHandle::new(root.join("sessions")).timeline("s1");
+    assert!(timeline
+        .iter()
+        .any(|r| matches!(r, jita::gui::node::TimelineRow::Hook(_))));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn hooks_do_not_add_records_by_default() -> Result<()> {
+    // 默认不设 JITA_AGENT_HOOKS：不新增 ClientInstruction，M0–M5 的 final_seq 不受影响
+    let root = tmp();
+    std::fs::create_dir_all(root.join("sessions"))?;
+    std::fs::create_dir_all(root.join("ws"))?;
+    let out = Command::new(env!("CARGO_BIN_EXE_jita"))
+        .args([
+            "dev", "agent-run", "--session", "s1", "--dir",
+            root.join("sessions").to_str().unwrap(),
+            "--workspace", root.join("ws").to_str().unwrap(),
+            "--steps", "2",
+        ])
+        .env("HOME", root.join("home"))
+        .env("JITA_AGENT", "build")
+        .output()?;
+    assert!(out.status.success());
+    let tui = Command::new(env!("CARGO_BIN_EXE_jita"))
+        .args([
+            "dev", "tui", "--session", "s1", "--dir",
+            root.join("sessions").to_str().unwrap(),
+        ])
+        .env("HOME", root.join("home"))
+        .output()?;
+    assert!(!String::from_utf8_lossy(&tui.stdout).contains("[hook]"));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

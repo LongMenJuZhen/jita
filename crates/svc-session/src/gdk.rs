@@ -37,6 +37,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{M0Config, log_path};
 use crate::agent_runtime::AgentRuntime;
+use jita_agent::hooks::HookEvent;
 use jita_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
 use jita_core::checkpoint::Checkpointer;
 use jita_core::container::ContainerSession;
@@ -217,6 +218,10 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
         // 文档 02：外部工具带正确的 side_effect 分类与幂等键，恢复时
         // recover_all 才能按「先核对 / 不自动重做」处理被打断的调用。
         let tool_name = call.name.as_ref();
+        // 文档 15 阶段 F：hooks 运行时（对齐 opencode tool.execute.before）。
+        let mut hook_feedback: Vec<String> = self.runtime.agent.fire_hook(&HookEvent::ToolBefore {
+            name: tool_name.to_owned(),
+        });
         let idempotency_key = args
             .get("idempotency_key")
             .and_then(Value::as_str)
@@ -280,21 +285,28 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                     ));
                 }
                 jita_agent::Decision::Ask(req) => {
+                    // 文档 15 阶段 F：hooks 运行时（permission.ask）
+                    hook_feedback.extend(self.runtime.agent.fire_hook(
+                        &HookEvent::PermissionAsked {
+                            action: action.clone(),
+                            resource: resource.clone(),
+                        },
+                    ));
                     self.runtime.agent.pending.lock().unwrap().push(req.clone());
                     // 待批准也写进日志，替补后可重放
+                    let mut payload = json!({
+                        "permission": {
+                            "id": req.id,
+                            "action": req.action,
+                            "resources": req.resources,
+                            "message": req.message,
+                        }
+                    });
+                    if self.runtime.agent.hooks_to_log && !hook_feedback.is_empty() {
+                        payload["hook_feedback"] = json!(hook_feedback);
+                    }
                     let mut log = self.runtime.log.lock().unwrap();
-                    log.append(
-                        RecordKind::ClientInstruction,
-                        json!({
-                            "permission": {
-                                "id": req.id,
-                                "action": req.action,
-                                "resources": req.resources,
-                                "message": req.message,
-                            }
-                        }),
-                        |_| {},
-                    )
+                    log.append(RecordKind::ClientInstruction, payload, |_| {})
                     .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
                     return Err(ErrorData::internal_error(
                         format!("等待用户批准：{} {}", req.action, req.resources.join(",")),
@@ -401,6 +413,22 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 r.browser = browser_hash;
             })
             .map_err(|e| ErrorData::internal_error(format!("result: {e}"), None))?;
+        }
+        // 文档 15 阶段 F：hooks 运行时（tool.execute.after）+ 反馈写进会话日志。
+        // 默认 hooks_to_log=false，不新增记录，M0–M5 的 final_seq 断言不受影响；
+        // JITA_AGENT_HOOKS=1 时把反馈作为 ClientInstruction 落盘，可在 tui/replay 里看到。
+        hook_feedback.extend(self.runtime.agent.fire_hook(&HookEvent::ToolAfter {
+            name: tool_name.to_owned(),
+            output_len: out.to_string().len(),
+        }));
+        if self.runtime.agent.hooks_to_log && !hook_feedback.is_empty() {
+            let mut log = self.runtime.log.lock().unwrap();
+            log.append(
+                RecordKind::ClientInstruction,
+                json!({ "hook": { "tool": tool_name, "feedback": hook_feedback } }),
+                |_| {},
+            )
+            .map_err(|e| ErrorData::internal_error(format!("hook: {e}"), None))?;
         }
         Ok(CallToolResult::structured(out))
     }
@@ -550,6 +578,10 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     // 默认脚本推理（确定性、无需凭据）；`--provider` 时换成
     // goose-providers 的真实模型调用，模型返回的 tool_calls 由同一个
     // ToolOperation 执行，会话日志格式不变。
+    // 文档 15 阶段 F：agent frontmatter 的 model/variant/temperature/top_p/
+    // steps/request_headers/request_body 覆盖 provider 配置与推理步数。
+    let ov = agent_runtime.model_overrides();
+    let eff_steps = ov.steps.unwrap_or(cfg.steps);
     let infer: Arc<dyn Inference<HarnessSession, ConversationEffect>> = if cfg.provider {
         let mut pcfg = crate::provider::ProviderConfig::from_env()?
             .context("--provider 需要配置模型提供方（JITA_PROVIDER_BASE_URL 或客户端「凭据」页）")?;
@@ -558,10 +590,17 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         if !pcfg.system_explicit {
             pcfg.system_prompt = agent_runtime.system_prompt(&cfg.workspace);
         }
-        Arc::new(crate::provider::ProviderInference::new(&pcfg, cfg.steps)?)
+        if let Some(ref m) = ov.model {
+            pcfg.model = m.clone();
+        }
+        pcfg.temperature = ov.temperature;
+        pcfg.top_p = ov.top_p;
+        pcfg.request_headers = ov.headers.clone();
+        pcfg.request_body = ov.body.clone();
+        Arc::new(crate::provider::ProviderInference::new(&pcfg, eff_steps)?)
     } else {
         Arc::new(ScriptedInference {
-            steps: cfg.steps,
+            steps: eff_steps,
             step_delay_ms: cfg.step_delay_ms,
         })
     };

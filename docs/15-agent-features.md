@@ -52,6 +52,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 3. **C 会话增强**：system prompt、instructions、@ 引用、命令、skills、compaction/title/summary、todo、hooks、MCP 桥。
 4. **D 接入**：svc-session 的 ToolProvider/system prompt/agent 选择；`jita agent` 命令；GUI（Tab/@、权限卡片、todo）。
 5. **E 文档与验收**：全量测试、真窗口（kwin-mcp）验收、文档同步。
+6. **F 运行时接线与 GUI 完整性**：hooks 在 GDK `call()` 里真实触发（tool.before/after、permission.ask），
+   agent 级 `model`/`variant`/`temperature`/`top_p`/`steps`/`request_headers`/`request_body`
+   覆盖 provider 与推理步数；GUI 补 Tab 切换主 agent、`@` 补全（hidden 不进补全）、
+   权限卡片、todo 看板、hooks 反馈行。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -60,7 +64,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
 
-## 6. 实现状态与证据（阶段 A–E）
+## 6. 实现状态与证据（阶段 A–F）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -70,10 +74,11 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 权限规则（last-match 通配、默认 `.env` ask、~/$HOME 展开、ask/once/always/reject） | `cargo test -p jita-agent permission::tests` |
 | 24 个 opencode 工具 + 5 个别名，全部真实可执行（fs/shell/web/meta/media/codemode） | `cargo test -p jita-agent tools::*`（30 项） |
 | instructions / system prompt / @ 引用 / 命令 / skills / compaction / title / summary / todo / hooks / MCP stdio 客户端 | `cargo test -p jita-agent`（共 48 项） |
-| GDK 接入（工具清单按 agent 权限过滤、call 权限闸门、system prompt 组装） | `cargo test -p jita-session agent_runtime::tests`（3 项） |
-| CLI / 真实会话接入（list/show/tools/run、plan 拒绝写、build 脚本循环、agent run） | `cargo test -p jita --test agent_runtime`（5 项） |
-| GUI 状态（注册表/选择/@ 提及） | `cargo test -p jita --test agent_gui_state`（1 项） |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **147 passed / 0 failed** |
+| GDK 接入（工具清单按 agent 权限过滤、call 权限闸门、system prompt 组装） | `cargo test -p jita-session`（5 项） |
+| hooks 运行时（tool.before/after、permission.ask 落盘）+ agent 级模型参数（model/variant/temperature/top_p/steps/headers/body） | `cargo test -p jita-session agent_runtime::tests` / `provider::tests`；`cargo test -p jita --test agent_runtime`（hooks 落盘 / 默认不新增记录 2 项） |
+| CLI / 真实会话接入（list/show/tools/run、plan 拒绝写、build 脚本循环、agent run） | `cargo test -p jita --test agent_runtime`（共 7 项） |
+| GUI 状态（注册表/选择/@ 提及、@ 补全/PickMention、权限/todo/hooks 卡片时间线投影） | `cargo test -p jita --test agent_gui_state`（3 项）+ 真窗口截图 `docs/story-shots/17`–`21` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **153 passed / 0 failed** |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -87,4 +92,6 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 
 ### 真窗口验收（已完成）
 
-- GUI「`Ctrl+Shift+A` agent 选择浮层」已用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成：打开浮层、切换主 agent 到 Plan、`@general` 提及路由到子 agent（状态带芯片 General、任务下发运行中）；`Ctrl+N` 新建会话一并验证。截图 `docs/story-shots/12`–`16`，步骤与断言见 `docs/desktop-story-report.md`。
+- **阶段 D/E**：GUI「`Ctrl+Shift+A` agent 选择浮层」已用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成：打开浮层、切换主 agent 到 Plan、`@general` 提及路由到子 agent（状态带芯片 General、任务下发运行中）；`Ctrl+N` 新建会话一并验证。截图 `docs/story-shots/12`–`16`。
+- **阶段 F**：Tab 切换主 agent（Build↔Plan）、`@gen` 补全浮层（列出 `@general`，hidden 不进补全）、Tab 选中把 draft 换成 `@general `、`JITA_AGENT_HOOKS=1` 下时间线逐工具渲染 hooks 反馈行。截图 `docs/story-shots/17`–`21`。
+- 步骤与断言见 `docs/desktop-story-report.md`。

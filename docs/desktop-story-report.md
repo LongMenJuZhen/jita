@@ -80,3 +80,17 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 | A4 @ 提及路由 | 点 composer → `keyboard_type @general search` → `Return` | 状态带芯片变 `General ⌘⇧A`、notice「任务已下发 · 脚本模式」、左上角「运行中」、composer 清空；即 `@general` 解析为子 agent 并把 `JITA_AGENT=general` 注入会话 | `16-agent-mention-general.png` |
 
 补充可见证据（已通过）：`cargo test -p jita --test agent_gui_state`（注册表/选择/提及的状态逻辑）、`cargo test -p jita --test agent_runtime`（CLI + 权限 + 会话日志接入）、`cargo test -p jita-agent`（48 项 agent 功能测试，含 MCP stdio mock server）、`cargo test --workspace` 147/0。
+
+
+## agent 阶段 F 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-agent-f-home`，启动时带 `JITA_AGENT_HOOKS=1`）。截图见 `docs/story-shots/17`–`21`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| F1 Tab 切换主 agent | `keyboard_key Tab` | 状态带芯片 `Build ⌘⇧A` → `Plan ⌘⇧A`，notice「已切换到 agent「Plan」」；再按一次回到 `Build ⌘⇧A` | `17-tab-switch-to-plan.png` `20-tab-switch-back-to-build.png` |
+| F2 @ 补全浮层 | 点 composer → `keyboard_type @gen` | composer 上方出现「@ 提及 · Tab 选中」条 + `@general` 候选按钮（hidden 主 agent 不在补全里） | `18-mention-completion.png` |
+| F3 Tab 选中补全 | `keyboard_key Tab` | 补全条消失、draft 变成 `@general ` | `19-mention-picked-by-tab.png` |
+| F4 hooks 运行时接线 | Build agent 下 `keyboard_type write files now` → `Return`（`JITA_AGENT_HOOKS=1`） | 时间线每个 `write_file gdk-step-N.txt → 11 bytes` 后紧跟一行 `hooks · [hook] tool.before write_file · [hook] tool.after write_file (36 chars)`，6 步全部可见；「任务已结束」 | `21-hooks-timeline.png` |
+
+补充可见证据（已通过）：`cargo test -p jita --test agent_gui_state`（3 项：注册表/选择/提及、@ 补全与 PickMention、权限/todo/hooks 卡片的时间线投影）、`cargo test -p jita --test agent_runtime`（7 项，含 hooks 落盘与默认不新增记录）、`cargo test -p jita-session`（5 项，含 hooks 总线与 agent 级模型参数）、`cargo test --workspace` 153/0。权限卡片与 todo 看板由「手工构造会话日志 → `NodeHandle::timeline()`」的单测覆盖（脚本模式不产生这两类记录）。

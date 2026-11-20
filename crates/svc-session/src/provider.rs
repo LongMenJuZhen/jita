@@ -18,6 +18,8 @@ use goose_provider_types::{
     conversation::{Conversation, message::Message},
     model::ModelConfig,
 };
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -31,6 +33,11 @@ pub struct ProviderConfig {
     /// 用户是否显式配置了 system prompt（环境变量或配置文件）。
     /// 为 false 时 `run_gdk` 会用 agent 组装的完整 system prompt 覆盖默认值。
     pub system_explicit: bool,
+    /// 文档 15 阶段 F：agent frontmatter 的模型参数（model_overrides 覆盖）。
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub request_headers: BTreeMap<String, String>,
+    pub request_body: BTreeMap<String, Value>,
 }
 
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
@@ -49,6 +56,10 @@ impl ProviderConfig {
                     model: env_or("JITA_PROVIDER_MODEL", DEFAULT_MODEL),
                     system_prompt: env_or("JITA_PROVIDER_SYSTEM", DEFAULT_SYSTEM),
                     system_explicit: std::env::var("JITA_PROVIDER_SYSTEM").is_ok(),
+                    temperature: None,
+                    top_p: None,
+                    request_headers: BTreeMap::new(),
+                    request_body: BTreeMap::new(),
                 }));
             }
         }
@@ -71,6 +82,10 @@ impl ProviderConfig {
             model: non_empty_or(s.model, DEFAULT_MODEL),
             system_explicit: !s.system_prompt.trim().is_empty(),
             system_prompt: non_empty_or(s.system_prompt, DEFAULT_SYSTEM),
+            temperature: None,
+            top_p: None,
+            request_headers: BTreeMap::new(),
+            request_body: BTreeMap::new(),
         }))
     }
 }
@@ -148,11 +163,37 @@ pub struct ProviderInference {
     calls: AtomicUsize,
 }
 
+/// 文档 15 阶段 F：把 ProviderConfig 里 agent 级模型参数装进 `ModelConfig`。
+/// 抽成纯函数便于单测（不需要真的连 provider）。
+pub fn model_config(cfg: &ProviderConfig) -> ModelConfig {
+    let mut model = ModelConfig::new(cfg.model.clone());
+    model.temperature = cfg.temperature;
+    let mut params: HashMap<String, Value> = HashMap::new();
+    if let Some(top_p) = cfg.top_p {
+        params.insert("top_p".into(), json!(top_p));
+    }
+    for (k, v) in &cfg.request_body {
+        params.insert(k.clone(), v.clone());
+    }
+    if !params.is_empty() {
+        model.request_params = Some(params);
+    }
+    if !cfg.request_headers.is_empty() {
+        model.request_headers = Some(
+            cfg.request_headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        );
+    }
+    model
+}
+
 impl ProviderInference {
     pub fn new(cfg: &ProviderConfig, steps: usize) -> Result<Self> {
         Ok(Self {
             provider: build_provider(cfg)?,
-            model: ModelConfig::new(cfg.model.clone()),
+            model: model_config(cfg),
             system_prompt: cfg.system_prompt.clone(),
             steps,
             calls: AtomicUsize::new(0),
@@ -200,5 +241,45 @@ impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
         // 模型返回的 assistant message（含 tool request）交给 EffectHandler
         // 落进会话日志，再由 ToolOperation 执行工具。
         applied(vec![ConversationEffect::AppendMessage(message)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_config_carries_agent_overrides() {
+        let mut body = BTreeMap::new();
+        body.insert("variant".into(), json!("thinking"));
+        body.insert("custom".into(), json!(42));
+        let mut headers = BTreeMap::new();
+        headers.insert("X-Jita-Agent".into(), "custom".into());
+        let cfg = ProviderConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            api_key: String::new(),
+            model: "qwen3.5:0.8b".into(),
+            system_prompt: "sys".into(),
+            system_explicit: false,
+            temperature: Some(0.3),
+            top_p: Some(0.9),
+            request_headers: headers,
+            request_body: body,
+        };
+        let m = model_config(&cfg);
+        assert_eq!(m.model_name, "qwen3.5:0.8b");
+        assert_eq!(m.temperature, Some(0.3));
+        let params = m.request_params.unwrap();
+        // f32 0.9 经 JSON 序列化是 0.8999999761581421（f32→f64 表示），用近似比较
+        assert!((params["top_p"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+        assert_eq!(params.get("variant"), Some(&json!("thinking")));
+        assert_eq!(params.get("custom"), Some(&json!(42)));
+        assert_eq!(
+            m.request_headers
+                .unwrap()
+                .get("X-Jita-Agent")
+                .map(String::as_str),
+            Some("custom")
+        );
     }
 }

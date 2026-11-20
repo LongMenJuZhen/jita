@@ -33,6 +33,16 @@ pub enum TimelineRow {
     },
     Instruction(String),
     Notice(String),
+    /// 文档 15 阶段 F：权限询问 / 拒绝（从 ClientInstruction 解析）
+    Permission {
+        status: String,
+        action: String,
+        resource: String,
+    },
+    /// todo 看板（从 todo / todowrite 工具调用解析）
+    Todo(Vec<(String, String)>),
+    /// hooks 反馈（JITA_AGENT_HOOKS=1 时落盘的 ClientInstruction）
+    Hook(String),
 }
 
 pub struct NodeHandle {
@@ -93,6 +103,21 @@ impl NodeHandle {
                         result: "…".into(),
                         external,
                     });
+                    // 文档 15 阶段 F：todo 看板（从工具调用参数解析当前清单）
+                    if matches!(v["tool"].as_str().unwrap_or(""), "todo" | "todowrite") {
+                        if let Some(arr) = v["args"]["todos"].as_array() {
+                            let items: Vec<(String, String)> = arr
+                                .iter()
+                                .map(|t| {
+                                    (
+                                        t["status"].as_str().unwrap_or("pending").to_owned(),
+                                        t["content"].as_str().unwrap_or("").to_owned(),
+                                    )
+                                })
+                                .collect();
+                            rows.push(TimelineRow::Todo(items));
+                        }
+                    }
                 }
                 RecordKind::ToolResult => {
                     let v = &r.payload;
@@ -122,7 +147,41 @@ impl NodeHandle {
                     epoch: r.epoch,
                 }),
                 RecordKind::ClientInstruction => {
-                    rows.push(TimelineRow::Instruction(compact(&r.payload.to_string())));
+                    // 文档 15 阶段 F：权限卡片 / hooks 反馈优先；其余是普通指令。
+                    let v = &r.payload;
+                    if let Some(perm) = v.get("permission") {
+                        let resource = perm["resources"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            })
+                            .unwrap_or_else(|| "*".into());
+                        rows.push(TimelineRow::Permission {
+                            status: "待批准".into(),
+                            action: perm["action"].as_str().unwrap_or("*").to_owned(),
+                            resource,
+                        });
+                        if let Some(fb) = v.get("hook_feedback").and_then(|x| x.as_array()) {
+                            rows.push(TimelineRow::Hook(join_feedback(fb)));
+                        }
+                    } else if let Some(den) = v.get("permission_denied") {
+                        rows.push(TimelineRow::Permission {
+                            status: "已拒绝".into(),
+                            action: den["action"].as_str().unwrap_or("*").to_owned(),
+                            resource: den["resource"].as_str().unwrap_or("*").to_owned(),
+                        });
+                    } else if let Some(hook) = v.get("hook") {
+                        let fb = hook["feedback"]
+                            .as_array()
+                            .map(|a| join_feedback(a.as_slice()))
+                            .unwrap_or_default();
+                        rows.push(TimelineRow::Hook(fb));
+                    } else {
+                        rows.push(TimelineRow::Instruction(compact(&r.payload.to_string())));
+                    }
                 }
             }
         }
@@ -222,4 +281,12 @@ fn compact(s: &str) -> String {
     } else {
         flat
     }
+}
+
+/// 文档 15 阶段 F：把 hooks 反馈数组拼成一行可读文本。
+fn join_feedback(arr: &[serde_json::Value]) -> String {
+    arr.iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }

@@ -87,6 +87,8 @@ pub struct State {
     pub agent_id: String,
     /// 命令面板式的提示（composer 里输入 / 时）
     pub slash_hint: bool,
+    /// 文档 15 阶段 F：@ 提及补全候选（hidden 不进补全）
+    pub mentions: Vec<String>,
 }
 
 impl State {
@@ -124,6 +126,7 @@ impl State {
             agent_registry,
             agent_id: std::env::var("JITA_AGENT").unwrap_or(default_agent_id),
             slash_hint: false,
+            mentions: Vec::new(),
         }
     }
 
@@ -203,6 +206,7 @@ pub enum Message {
     // agent 选择（文档 15）
     OpenAgentSelect,
     SelectAgent(String),
+    PickMention(String),
     CloudToken(String),
     CloudToggleToken,
     CloudJoinUrl(String),
@@ -246,7 +250,17 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::Event(event) => handle_event(state, event),
         Message::Draft(text) => {
             state.slash_hint = text.starts_with('/');
-            state.draft = text;
+            state.draft = text.clone();
+            state.mentions = mention_candidates(state, &text);
+            Task::none()
+        }
+        Message::PickMention(name) => {
+            if let Some(at) = state.draft.rfind('@') {
+                state.draft.truncate(at);
+                state.draft.push_str(&name);
+                state.draft.push(' ');
+            }
+            state.mentions.clear();
             Task::none()
         }
         Message::Submit => submit(state),
@@ -538,6 +552,29 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
         }
         return Task::none();
     }
+    // 文档 15 阶段 F：Tab 优先补全 @ 提及，否则循环切换主 agent
+    if matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))
+        && state.overlay == Overlay::None
+    {
+        if let Some(m) = state.mentions.first().cloned() {
+            return update(state, Message::PickMention(m));
+        }
+        let ids: Vec<String> = state
+            .agent_registry
+            .selectable()
+            .into_iter()
+            .map(|a| a.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            let next = ids
+                .iter()
+                .position(|x| *x == state.agent_id)
+                .map(|i| ids[(i + 1) % ids.len()].clone())
+                .unwrap_or_else(|| ids[0].clone());
+            return update(state, Message::SelectAgent(next));
+        }
+        return Task::none();
+    }
     if cmd && shift && char_is(&key, 'k') {
         state.overlay = if state.overlay == Overlay::Settings {
             Overlay::None
@@ -591,6 +628,41 @@ fn digit(key: &keyboard::Key) -> Option<usize> {
         keyboard::Key::Character(s) => s.parse::<usize>().ok().filter(|n| (1..=9).contains(n)),
         _ => None,
     }
+}
+
+/// 文档 15 阶段 F：composer 输入 `@xxx` 时列出可提及的 agent / skill。
+/// hidden 的主 agent 不进补全（对齐 opencode），候选按前缀过滤。
+fn mention_candidates(state: &State, draft: &str) -> Vec<String> {
+    let Some(at) = draft.rfind('@') else {
+        return Vec::new();
+    };
+    let tail = &draft[at + 1..];
+    if tail.is_empty()
+        || !tail
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Vec::new();
+    }
+    let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut names: Vec<String> = state
+        .agent_registry
+        .all()
+        .iter()
+        .filter(|a| !a.hidden && a.mode != jita_agent::definition::AgentMode::Primary)
+        .map(|a| format!("@{}", a.id))
+        .collect();
+    for s in
+        jita_agent::skill::discover(&jita_agent::default_roots(&project)).unwrap_or_default()
+    {
+        names.push(format!("@{}", s.id));
+    }
+    let needle = format!("@{tail}").to_lowercase();
+    names.retain(|n| n.to_lowercase().starts_with(&needle));
+    names.sort();
+    names.dedup();
+    names.truncate(6);
+    names
 }
 
 fn submit(state: &mut State) -> Task<Message> {

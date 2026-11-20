@@ -1,11 +1,45 @@
 //! agent 运行时：把 `jita-agent` 的定义、权限、工具、skills 接进 GDK 会话
-//! （文档 15 阶段 D）。框架核心不依赖它；这里只做组装。
+//! （文档 15 阶段 D/F）。框架核心不依赖它；这里只做组装。
 
 use jita_agent::definition::{AgentInfo, AgentRegistry};
+use jita_agent::hooks::{Hook, HookBus, HookEvent};
 use jita_agent::permission::{PermissionGate, PermissionRequest};
 use jita_agent::tools::{Registry as ToolRegistry, SkillInfo, TodoItem, ToolContext, ToolDescriptor};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// 文档 15 阶段 F：hooks 运行时接线。默认只装 `DefaultHook`（普通工具
+/// 不产生反馈 → 不写额外日志，M0–M5 的 final_seq 断言不受影响）；
+/// `JITA_AGENT_HOOKS=1` 时再装 `VerboseHook`，把每次工具调用的前后事件
+/// 变成模型可见、可写进会话日志的反馈。
+struct VerboseHook;
+
+impl Hook for VerboseHook {
+    fn on_event(&self, event: &HookEvent) -> Option<String> {
+        match event {
+            HookEvent::ToolBefore { name } => Some(format!("[hook] tool.before {name}")),
+            HookEvent::ToolAfter { name, output_len } => {
+                Some(format!("[hook] tool.after {name} ({output_len} chars)"))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// agent 级模型参数（frontmatter 的 model/variant/temperature/top_p/steps/
+/// request_headers/request_body），由 `run_gdk` 覆盖 ProviderConfig。
+#[derive(Clone, Debug, Default)]
+pub struct ModelOverrides {
+    pub model: Option<String>,
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub steps: Option<usize>,
+    pub variant: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub body: BTreeMap<String, Value>,
+}
 
 pub struct AgentRuntime {
     pub registry: AgentRegistry,
@@ -15,6 +49,10 @@ pub struct AgentRuntime {
     pub skills: Arc<Vec<SkillInfo>>,
     pub permission_gate: Arc<Mutex<PermissionGate>>,
     pub pending: Arc<Mutex<Vec<PermissionRequest>>>,
+    /// 文档 15 阶段 F：运行时 hooks 总线（fire 事件、反馈可注入上下文）
+    pub hooks: Arc<HookBus>,
+    /// 是否把 hooks 反馈写进会话日志（默认关，避免改变 M0–M5 的 seq）
+    pub hooks_to_log: bool,
     pub network: bool,
 }
 
@@ -42,6 +80,11 @@ impl AgentRuntime {
                 .map(|a| a.permissions.clone())
                 .unwrap_or_else(jita_agent::default_rules),
         );
+        let mut hooks = HookBus::with_defaults();
+        let hooks_to_log = std::env::var("JITA_AGENT_HOOKS").is_ok();
+        if hooks_to_log {
+            hooks.add(Box::new(VerboseHook));
+        }
         Self {
             registry,
             tools: ToolRegistry::all(),
@@ -50,6 +93,8 @@ impl AgentRuntime {
             skills: Arc::new(skills),
             permission_gate: Arc::new(Mutex::new(gate)),
             pending: Arc::new(Mutex::new(Vec::new())),
+            hooks: Arc::new(hooks),
+            hooks_to_log,
             network: std::env::var("JITA_OFFLINE").is_err(),
         }
     }
@@ -92,6 +137,32 @@ impl AgentRuntime {
             .cloned()
             .unwrap_or_else(|| AgentInfo::default_for(&self.agent_id));
         jita_agent::prompt::system_prompt(&agent, project, &self.descriptors())
+    }
+
+    /// 文档 15 阶段 F：把 agent frontmatter 的模型参数抽出来，供 provider 使用。
+    pub fn model_overrides(&self) -> ModelOverrides {
+        let Some(a) = self.agent() else {
+            return ModelOverrides::default();
+        };
+        let mut body = a.request_body.clone();
+        if let Some(v) = &a.variant {
+            // variant 不是 OpenAI 标准字段，放进 request_params 由兼容厂商消费
+            body.insert("variant".into(), Value::String(v.clone()));
+        }
+        ModelOverrides {
+            model: a.model.clone().filter(|s| !s.is_empty()),
+            temperature: a.temperature.map(|v| v as f32),
+            top_p: a.top_p.map(|v| v as f32),
+            steps: a.steps,
+            variant: a.variant.clone(),
+            headers: a.request_headers.clone(),
+            body,
+        }
+    }
+
+    /// 触发一次 hooks 事件，返回模型可见的反馈。
+    pub fn fire_hook(&self, event: &HookEvent) -> Vec<String> {
+        self.hooks.fire(event)
     }
 
     pub fn roots(project: &Path) -> Vec<PathBuf> {
@@ -139,6 +210,39 @@ mod tests {
             jita_agent::PermissionEffect::Allow
         );
         assert!(rt.descriptors().iter().any(|d| d.name == "write_file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hooks_bus_is_wired_and_model_overrides_come_from_frontmatter() {
+        let dir = std::env::temp_dir().join(format!("jita-agent-rt-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir.join(".jita/agent")).unwrap();
+        std::fs::write(
+            dir.join(".jita/agent/custom.md"),
+            "---\ndescription: custom\nmodel: qwen3.5:0.8b\nvariant: thinking\n\
+             temperature: 0.3\ntop_p: 0.9\nsteps: 9\n\
+             request:\n  headers:\n    X-Jita-Agent: custom\n---\nBe terse\n",
+        )
+        .unwrap();
+        let rt = AgentRuntime::new(&dir, Some("custom"));
+        let ov = rt.model_overrides();
+        assert_eq!(ov.model.as_deref(), Some("qwen3.5:0.8b"));
+        assert_eq!(ov.variant.as_deref(), Some("thinking"));
+        assert_eq!(ov.temperature, Some(0.3));
+        assert_eq!(ov.top_p, Some(0.9));
+        assert_eq!(ov.steps, Some(9));
+        assert_eq!(ov.headers.get("X-Jita-Agent").map(String::as_str), Some("custom"));
+        assert_eq!(ov.body.get("variant"), Some(&Value::String("thinking".into())));
+
+        // 运行时 hooks 总线可 fire，事件进入内存审计日志
+        let fb = rt.fire_hook(&HookEvent::PermissionAsked {
+            action: "shell".into(),
+            resource: "rm -rf /".into(),
+        });
+        assert_eq!(fb.len(), 1);
+        assert!(fb[0].contains("权限询问"));
+        assert_eq!(rt.hooks.event_log().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

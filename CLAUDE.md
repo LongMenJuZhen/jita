@@ -25,7 +25,7 @@
 - 框架核心（`jita-core`）不依赖任何具体服务，尤其不依赖 goose；goose 只出现在 `jita-session`。
 - 仲裁逻辑（`jita-arbiter`：租约状态机、epoch、名册、单机本地仲裁 + SQLite）不依赖运行时，单机编进 `jita`、多机编译成 WASM（`jita-worker`）。
 - 每个里程碑的验收门槛要做成可自动运行的测试（故障注入：`kill -9`、断网、重启 coordinator），按测试名前缀 `m0_`…`m5_` 分组，入口 `scripts/verify-milestones.sh`。
-- agent 功能对照 opencode 见 `docs/15-agent-features.md`：`jita-agent` 提供内置/自定义 agent、权限闸门、工具注册表、system prompt、@ 引用、命令、skills、压缩/标题/摘要、hooks、MCP；`jita agent list|show|tools|run|title|summary|compact`，GUI 里 `Ctrl+Shift+A` 切换 agent。
+- agent 功能对照 opencode 见 `docs/15-agent-features.md`：`jita-agent` 提供内置/自定义 agent、权限闸门、工具注册表、system prompt、@ 引用、命令、skills、压缩/标题/摘要、hooks、MCP；`jita agent list|show|tools|run|title|summary|compact`，GUI 里 `Ctrl+Shift+A` 切换、Tab 循环切换、`@` 补全、权限/todo/hooks 卡片；agent 级 `model/temperature/top_p/steps` 覆盖 provider，hooks 在 GDK `call()` 里真实触发（文档 15 阶段 A–F）。
 - 多机链路见 `docs/13-cloudflare.md`：`jita cloud deploy|status|disconnect|destroy`、`jita dev coordinator-sim`（本地模拟，不依赖 Cloudflare）、`Ctrl+Shift+M` 多机页。Cloudflare API Token 只在内存；`coordinator.toml` / `node.key` 本机 0600。
 
 ## 仓库结构

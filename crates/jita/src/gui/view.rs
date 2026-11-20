@@ -16,6 +16,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         row![rail(state), main_area(state), drawer(state)]
             .height(Length::Fill)
             .spacing(0),
+        mention_bar(state),
         composer(state),
     ]
     .spacing(0)
@@ -307,6 +308,54 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
         TimelineRow::Epoch { seq, epoch } => {
             separator(format!("epoch → {epoch} · 从 seq {seq} 继续"))
         }
+        TimelineRow::Permission {
+            status,
+            action,
+            resource,
+        } => container(
+            row![
+                text(format!("权限 · {status}"))
+                    .size(fs::META)
+                    .color(c::WARN),
+                text(format!("{action} · {resource}"))
+                    .size(fs::SMALL)
+                    .color(c::TEXT_1),
+                Space::new().width(Length::Fill),
+            ]
+            .spacing(sp::S2)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([sp::S2, sp::S3])
+        .style(approval_style)
+        .into(),
+        TimelineRow::Todo(items) => {
+            let mut col = column![text("待办").size(fs::SMALL).color(c::TEXT_2)].spacing(sp::S1);
+            for (status, content) in items {
+                let mark = match status.as_str() {
+                    "completed" => "☑",
+                    "in_progress" => "◐",
+                    "cancelled" => "⊘",
+                    _ => "☐",
+                };
+                col = col.push(
+                    row![
+                        text(mark).size(fs::SMALL).color(c::ACCENT),
+                        text(content).size(fs::SMALL).color(c::TEXT_1),
+                    ]
+                    .spacing(sp::S2),
+                );
+            }
+            container(col)
+                .width(Length::Fill)
+                .padding([sp::S2, sp::S3])
+                .style(card_style)
+                .into()
+        }
+        TimelineRow::Hook(t) => text(format!("hooks · {t}"))
+            .size(fs::META)
+            .color(c::TEXT_3)
+            .into(),
         TimelineRow::Instruction(t) | TimelineRow::Notice(t) => {
             text(t).size(fs::META).color(c::TEXT_3).into()
         }
@@ -368,6 +417,29 @@ fn drawer(state: &State) -> Element<'_, Message> {
     .padding(sp::S4)
     .style(card_style)
     .into()
+}
+
+/// 文档 15 阶段 F：@ 提及补全条（hidden 主 agent 不进补全，Tab 选中第一个）。
+fn mention_bar(state: &State) -> Element<'_, Message> {
+    if state.mentions.is_empty() {
+        return Space::new().height(0).into();
+    }
+    let mut r = row![text("@ 提及 · Tab 选中").size(fs::META).color(c::TEXT_3)]
+        .spacing(sp::S2)
+        .align_y(Alignment::Center);
+    for m in &state.mentions {
+        r = r.push(
+            button(text(m).size(fs::META))
+                .on_press(Message::PickMention(m.clone()))
+                .style(outline_button)
+                .padding([sp::S1, sp::S2]),
+        );
+    }
+    container(r)
+        .width(Length::Fill)
+        .padding([sp::S1, sp::S4])
+        .style(band_style)
+        .into()
 }
 
 fn composer(state: &State) -> Element<'_, Message> {
