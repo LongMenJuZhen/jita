@@ -2,6 +2,8 @@
 //!
 //! 只做参数消费与输出格式，逻辑都在 `jita-core` / `jita-session`。
 
+pub mod coordinator_sim;
+
 use anyhow::{Context, Result};
 use jita_protocol::RecordKind;
 use serde_json::{Value, json};
@@ -217,6 +219,19 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             let rp = jita_core::session_log::replay(&jita_core::log_path(&dir, &session))?;
             render_timeline(&session, &rp.records);
         }
+        DevCommand::CoordinatorSim {
+            port,
+            setup_token,
+            state,
+            fail_after,
+            clock_skew_ms,
+        } => coordinator_sim::run(&coordinator_sim::SimOptions {
+            port,
+            setup_token,
+            state,
+            fail_after,
+            clock_skew_ms,
+        })?,
     }
     Ok(())
 }

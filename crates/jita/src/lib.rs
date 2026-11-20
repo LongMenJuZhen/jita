@@ -6,6 +6,7 @@
 //! - `gui`：egui + wgpu 窗口（feature `gui`，`--no-default-features` 构建无头版）。
 
 pub mod cli;
+pub mod cloud;
 pub mod dev;
 pub mod link;
 pub mod node;

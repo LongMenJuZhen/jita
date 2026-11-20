@@ -140,14 +140,14 @@ pub fn legacy_session_id(path: &str) -> &str {
 
 /// 续约：不再带 `now_ms`，租约时间一律用 coordinator 服务端时钟（文档 13 第 6 节）。
 /// `deny_unknown_fields` 让带调用方时钟的旧请求直接被拒，而不是被静默忽略。
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RenewRequest {
     pub node: String,
     pub epoch: Epoch,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ReportRequest {
     pub node: String,
     pub seq: Seq,
@@ -176,7 +176,7 @@ pub struct StatusReply {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthReply {
     pub ok: bool,
-    pub service: &'static str,
+    pub service: String,
     pub clock_ms: u64,
 }
 
@@ -184,7 +184,7 @@ impl HealthReply {
     pub fn new(clock_ms: u64) -> Self {
         Self {
             ok: true,
-            service: "jita-coordinator",
+            service: "jita-coordinator".into(),
             clock_ms,
         }
     }
@@ -319,7 +319,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- PoolDO 契约
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PoolInitRequest {
     pub setup_token: String,
     pub node: String,
@@ -334,7 +334,7 @@ pub struct PoolInitReply {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct JoinRequest {
     pub node: String,
     pub public_key: String,
@@ -348,12 +348,12 @@ pub struct JoinReply {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ApproveRequest {
     pub code: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct RevokeRequest {
     pub node: String,
 }

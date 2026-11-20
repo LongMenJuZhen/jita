@@ -163,3 +163,5 @@ node_name = "pc"         # 本机在池里的名字
 6. **鉴权落地形态**：ed25519 签名规范（待签字节串、ts/nonce 窗口）做成协议层纯函数，节点签名、worker 校验、本地 sim 三方共用同一份实现，避免三处各写一遍。
 7. **签名不覆盖请求体哈希**：原设计签名覆盖 body hash，但 worker 入口读完 body 就无法把同一个请求转发给 DO（`Request` 的 body 只能消费一次）。改为签名覆盖 `method + path + ts + nonce`，鉴权信息走 `x-jita-auth` 头，body 完整性由 HTTPS 保证；伪造与重放仍被挡住，且入口无需重建请求。
 8. **PoolDO 业务逻辑可测**：`CoordinatorPool`（引导/配对/吊销/nonce 去重）做成 `jita-arbiter` 的纯结构，worker 的 `PoolDo` 只做持久化与分派，本地 sim 复用同一份逻辑，测试在 native 跑。
+9. **bootstrap holder 死锁**：DO 首次初始化把 holder 写死 `bootstrap`，而 `renew` 要求 holder 匹配，导致第一个 driver 永远续约失败（阶段 4 端到端测试发现）。新增 `LeaseArbiter::claim`，首个 driver 接管后走正常 renew，worker 与 sim 共用。
+10. **ureq 3 的 4xx**：默认把 401/403 当传输错误，节点侧与测试统一用 `http_status_as_error(false)` 的 agent，才能把「被拒」和「不可达」区分开。

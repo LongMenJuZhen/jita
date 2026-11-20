@@ -144,4 +144,21 @@ pub enum DevCommand {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// 本地模拟 coordinator（文档 13 阶段 4）：不依赖 Cloudflare / node / wrangler，
+    /// 支持断网、重启、返回错误、时钟偏移等故障注入
+    CoordinatorSim {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        #[arg(long, default_value = "dev-setup-token")]
+        setup_token: String,
+        /// 状态文件：写盘后重启进程可恢复（模拟 DO 持久化）
+        #[arg(long)]
+        state: Option<PathBuf>,
+        /// 处理 N 次请求后一律返回 503（模拟 coordinator 不可达）
+        #[arg(long)]
+        fail_after: Option<usize>,
+        /// 服务端时钟相对真实时钟的偏移（毫秒，模拟设备时钟不准）
+        #[arg(long, default_value_t = 0)]
+        clock_skew_ms: i64,
+    },
 }

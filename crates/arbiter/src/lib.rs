@@ -96,6 +96,22 @@ impl LeaseArbiter {
         &self.state.holder_node
     }
 
+    /// 首个 driver 接管未初始化的 DO（holder 还是 `bootstrap`）。
+    /// 之后的续约走 `renew`；避免「没有任何节点能成为 holder」的死锁。
+    pub fn claim(&mut self, node: &str, epoch: Epoch, now_ms: u64) -> Result<()> {
+        if self.state.holder_node != "bootstrap" {
+            return self.renew(node, epoch, now_ms);
+        }
+        if epoch > self.state.epoch {
+            bail!("首个 driver 不能声明比当前更高的 epoch：{epoch} > {}", self.state.epoch);
+        }
+        self.state.holder_node = node.to_owned();
+        self.state.epoch = epoch;
+        self.state.last_renewal_ms = now_ms;
+        self.state.replica_seq.insert(node.to_owned(), 0);
+        Ok(())
+    }
+
     pub fn renew(&mut self, node: &str, epoch: Epoch, now_ms: u64) -> Result<()> {
         if epoch != self.state.epoch {
             bail!("续约被拒：epoch {} 已失效（当前 {}）", epoch, self.state.epoch);
@@ -471,5 +487,24 @@ mod tests {
         let exposed = p.revoke("nas").unwrap();
         assert_eq!(exposed.len(), 2);
         assert_eq!(p.dek_for("pc").unwrap(), 2);
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_lease_can_be_claimed_by_the_first_driver() {
+        let mut a = LeaseArbiter::new("s1", "bootstrap", 0, 100);
+        a.claim("pc", 0, 200).unwrap();
+        assert_eq!(a.holder(), "pc");
+        assert_eq!(a.state().replica_seq.get("pc"), Some(&0));
+        // 之后就是正常续约语义
+        a.renew("pc", 0, 300).unwrap();
+        assert!(a.renew("nas", 0, 400).is_err());
+        // 重复 claim 走 renew，不会重置 epoch
+        a.claim("pc", 0, 500).unwrap();
+        assert_eq!(a.epoch(), 0);
     }
 }

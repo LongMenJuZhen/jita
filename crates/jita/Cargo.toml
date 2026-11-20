@@ -19,6 +19,7 @@ local-models = ["dep:jita-local-models"]
 
 [dependencies]
 jita-protocol = { workspace = true }
+jita-arbiter = { workspace = true }
 jita-core = { workspace = true }
 jita-session = { workspace = true }
 jita-local-models = { workspace = true, optional = true }
@@ -30,6 +31,10 @@ tokio = { workspace = true }
 # link：与另一台机器上的客户端 / driver 的 iroh 直连
 iroh = { workspace = true }
 iced = { workspace = true, optional = true }
+# 多机：coordinator HTTP 客户端（https 走 rustls）与本地模拟服务（阶段 4）
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "json"] }
+tiny_http = "0.12"
+rustls = { workspace = true }
 
 [dev-dependencies]
 jita-protocol = { workspace = true }

@@ -144,7 +144,7 @@ impl DurableObject for SessionDo {
         let out = match action {
             SessionAction::Renew => {
                 let body: RenewRequest = req.json().await?;
-                let reply = match arb.renew(&body.node, body.epoch, at) {
+                let reply = match arb.claim(&body.node, body.epoch, at) {
                     Ok(()) => RenewReply {
                         ok: true,
                         epoch: arb.epoch(),
