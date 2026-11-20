@@ -5,6 +5,7 @@
 //! `jita-core`，这里只负责把 goose 的状态机接到会话日志上。
 
 pub mod agent;
+pub mod agent_runtime;
 pub mod gdk;
 pub mod provider;
 pub mod single_device;

@@ -35,6 +35,10 @@ pub fn view(state: &State) -> Element<'_, Message> {
             let card = multi_node_card(state);
             overlay(base, card)
         }
+        Overlay::AgentSelect => {
+            let card = agent_select_card(state);
+            overlay(base, card)
+        }
     }
 }
 
@@ -98,6 +102,17 @@ fn status_band(state: &State) -> Element<'_, Message> {
             }),
         );
     }
+    // agent 芯片（文档 15）：当前 agent + 切换入口
+    let agent_name = state
+        .agent()
+        .map(|a| a.name.as_str())
+        .unwrap_or(&state.agent_id);
+    band_row = band_row.push(
+        button(text(format!("{agent_name} ⌘⇧A")).size(fs::META))
+            .on_press(Message::OpenAgentSelect)
+            .style(outline_button)
+            .padding([sp::S1, sp::S2]),
+    );
     band_row = band_row.push(
         button(text("多机 ⌘⇧M").size(fs::META))
             .on_press(Message::OpenMultiNode)
@@ -721,4 +736,63 @@ fn multi_node_card(state: &State) -> Element<'_, Message> {
         col = col.push(text("处理中…").size(fs::META).color(c::ACCENT));
     }
     overlay_card("多机 · coordinator", col.into())
+}
+
+/// agent 选择浮层（文档 15）：主 agent 可切换，子 agent 用 @ 提及。
+fn agent_select_card(state: &State) -> Element<'_, Message> {
+    let mut col = column![
+        text("选择 agent").size(fs::BODY).color(c::TEXT_1),
+        text("⌘⇧A 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。")
+            .size(fs::META)
+            .color(c::TEXT_2),
+        Space::new().height(sp::S3),
+    ]
+    .spacing(sp::S2);
+
+    for agent in state.agent_registry.selectable() {
+        let selected = agent.id == state.agent_id;
+        col = col.push(
+            container(
+                row![
+                    text(if selected { "●" } else { "○" })
+                        .size(fs::SMALL)
+                        .color(if selected { c::ACCENT } else { c::TEXT_3 }),
+                    column![
+                        text(&agent.name).size(fs::SMALL).color(c::TEXT_1),
+                        text(&agent.description).size(fs::META).color(c::TEXT_2),
+                    ]
+                    .spacing(sp::S1),
+                ]
+                .spacing(sp::S2)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([sp::S2, sp::S3])
+            .style(card_style),
+        );
+        // 用一整行按钮覆盖卡片，键盘/鼠标都可达
+        col = col.push(
+            button(text(format!("切换到 {}", agent.name)).size(fs::META))
+                .on_press(Message::SelectAgent(agent.id.clone()))
+                .style(if selected { primary_button } else { outline_button })
+                .width(Length::Fill)
+                .padding([sp::S1, sp::S2]),
+        );
+    }
+    col = col.push(Space::new().height(sp::S2));
+    col = col.push(
+        text(format!(
+            "共 {} 个可选 agent，{} 个隐藏/子 agent（不出现在切换列表）",
+            state.agent_registry.selectable().len(),
+            state
+                .agent_registry
+                .all()
+                .iter()
+                .filter(|a| !a.is_selectable())
+                .count(),
+        ))
+        .size(fs::META)
+        .color(c::TEXT_3),
+    );
+    overlay_card("agent", col.into())
 }

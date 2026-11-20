@@ -29,6 +29,7 @@ fn main() -> Result<()> {
         }
         Some(Command::Dev { command: dev }) => jita::dev::run(dev),
         Some(Command::Cloud { command }) => jita::cloud::cli::run(command),
+        Some(Command::Agent { command }) => jita::agent_cli::run(command),
         None => run_gui(cli),
     }
 }

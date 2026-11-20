@@ -5,6 +5,7 @@
 //! - `link`：客户端与节点的控制面协议（指令收件箱、iroh 直连）。
 //! - `gui`：egui + wgpu 窗口（feature `gui`，`--no-default-features` 构建无头版）。
 
+pub mod agent_cli;
 pub mod cli;
 pub mod cloud;
 pub mod dev;

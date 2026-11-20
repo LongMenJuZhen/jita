@@ -139,6 +139,7 @@ impl NodeHandle {
         steps: usize,
         provider: bool,
         task: &str,
+        agent_id: &str,
     ) -> Result<()> {
         self.stop();
         std::fs::create_dir_all(&self.dir)?;
@@ -160,6 +161,7 @@ impl NodeHandle {
             "180",
         ])
         .env("JITA_PROVIDER_PROMPT", task)
+        .env("JITA_AGENT", agent_id)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
         if provider {

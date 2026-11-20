@@ -10,6 +10,7 @@ license.workspace = true
 jita-protocol = { workspace = true }
 jita-core = { workspace = true }
 jita-arbiter = { workspace = true }
+jita-agent = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

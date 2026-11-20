@@ -2,6 +2,7 @@
 //! 界面不持有 agent 状态，只投影节点日志；没有界面单元测试（按用户决定）。
 
 use iced::{Task, keyboard};
+use jita_agent::definition::{AgentInfo, AgentRegistry};
 use jita_core::config::{
     CoordinatorSettings, SettingsState, load as load_config, save as save_config,
 };
@@ -19,6 +20,7 @@ pub enum Overlay {
     NewSession,
     Settings,
     MultiNode,
+    AgentSelect,
 }
 
 /// `jita cloud status` 的投影（界面只读这个，不自己造状态）。
@@ -80,6 +82,9 @@ pub struct State {
     pub config_source: String,
     /// 「多机」页状态（文档 13 第 8 节）
     pub cloud: CloudUi,
+    /// 文档 15：agent 注册表与当前 agent
+    pub agent_registry: AgentRegistry,
+    pub agent_id: String,
     /// 命令面板式的提示（composer 里输入 / 时）
     pub slash_hint: bool,
 }
@@ -97,6 +102,10 @@ impl State {
             .map(|s| NodeHandle::new(dir.clone()).timeline(s))
             .unwrap_or_default();
         settings.status.clear();
+        let mut agent_registry = AgentRegistry::builtins();
+        let project = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let _ = agent_registry.load_default(&project);
+        let default_agent_id = agent_registry.default_id.clone();
         Self {
             node: NodeHandle::new(dir),
             sessions,
@@ -112,8 +121,14 @@ impl State {
             config_path,
             config_source,
             cloud: CloudUi::default(),
+            agent_registry,
+            agent_id: std::env::var("JITA_AGENT").unwrap_or(default_agent_id),
             slash_hint: false,
         }
+    }
+
+    pub fn agent(&self) -> Option<&AgentInfo> {
+        self.agent_registry.get(&self.agent_id)
     }
 
     pub fn running(&self) -> bool {
@@ -185,6 +200,9 @@ pub enum Message {
     SettingsTest,
     // 「多机」页（文档 13 第 8 节）
     OpenMultiNode,
+    // agent 选择（文档 15）
+    OpenAgentSelect,
+    SelectAgent(String),
     CloudToken(String),
     CloudToggleToken,
     CloudJoinUrl(String),
@@ -346,6 +364,21 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.cloud.note.clear();
             state.cloud.last_poll = Some(Instant::now());
             refresh_cloud()
+        }
+        Message::OpenAgentSelect => {
+            state.overlay = Overlay::AgentSelect;
+            Task::none()
+        }
+        Message::SelectAgent(id) => {
+            let name = state
+                .agent_registry
+                .get(&id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| id.clone());
+            state.agent_id = id;
+            state.overlay = Overlay::None;
+            state.notice = Some(format!("已切换到 agent「{name}」"));
+            Task::none()
         }
         Message::CloudToken(text) => {
             state.cloud.token = text;
@@ -516,6 +549,9 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
     if cmd && shift && char_is(&key, 'm') {
         return update(state, Message::OpenMultiNode);
     }
+    if cmd && shift && char_is(&key, 'a') {
+        return update(state, Message::OpenAgentSelect);
+    }
     if cmd && char_is(&key, 'n') {
         return update(state, Message::OpenNewSession);
     }
@@ -575,6 +611,13 @@ fn submit(state: &mut State) -> Task<Message> {
             }
         };
     }
+    // `@agent` 提及（文档 15）：把当前任务路由到指定的子 agent
+    if let Some(agent) = state.agent_registry.mentioned(&task) {
+        let id = agent.id.clone();
+        let name = agent.name.clone();
+        state.agent_id = id;
+        state.notice = Some(format!("本轮由子 agent「{name}」处理"));
+    }
     if state.selected.is_none() {
         state.notice = Some("先按 ⌘N 新建一个会话".into());
         return Task::none();
@@ -582,7 +625,11 @@ fn submit(state: &mut State) -> Task<Message> {
     let session = state.selected.clone().unwrap();
     let workspace = workspace_for(state, &session);
     let provider = state.configured();
-    match state.node.start(&session, &workspace, 6, provider, &task) {
+    let agent_id = state.agent_id.clone();
+    match state
+        .node
+        .start(&session, &workspace, 6, provider, &task, &agent_id)
+    {
         Ok(()) => {
             state.draft.clear();
             state.slash_hint = false;

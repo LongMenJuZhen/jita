@@ -66,3 +66,14 @@ kwin-mcp live session，隔离 HOME/会话/配置：`Ctrl+Shift+M` 打开「多�
 - S4 外部操作批准 / 拒绝：脚本模式不产生外部步骤，UI 的琥珀卡片与 `A`/`R` 位置已留，需要含外部步骤的脚本。
 - S8 节点 `kill -9` 恢复、S9 无 Cloudflare 离线、S10 daemon 与窗口共存、S11 多机：需要独立演练或第二台机器。
 - 草稿（composer 未发送文字）跨重启保留未做。
+
+
+## agent 阶段 D 的真窗口验收状态（待补）
+
+2026-11-21 尝试用 kwin-mcp 在真实桌面验收「`Ctrl+Shift+A` agent 选择浮层」时，桌面进入 KScreenLocker 锁屏（active window 变为全屏 `kwin_wayland`），键鼠注入无法到达 Jita 窗口；截图 `target/story-shots/` 未留下该场景证据。解锁桌面后需要补：
+
+1. `Ctrl+Shift+A` 打开「选择 agent」浮层，截图确认列出 build / plan（及自定义 agent）。
+2. 点「切换到 Plan」，确认状态带 agent 芯片变成 `Plan ⌘⇧A`。
+3. 在 composer 输入 `@general 请搜索` 并回车，确认会话以子 agent 路由（notice + 子进程 `JITA_AGENT=general`）。
+
+替代的可见证据（已通过）：`cargo test -p jita --test agent_gui_state`（注册表/选择/提及的状态逻辑）、`cargo test -p jita --test agent_runtime`（CLI + 权限 + 会话日志接入）。

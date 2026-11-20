@@ -36,12 +36,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{M0Config, log_path};
+use crate::agent_runtime::AgentRuntime;
 use jita_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
 use jita_core::checkpoint::Checkpointer;
 use jita_core::container::ContainerSession;
 use jita_core::recovery;
 use jita_core::session_log::{self, SessionLog};
-use jita_core::tools::{Tool as _, WriteFileTool};
 
 /// GDK 的 `MachineSession`：会话状态完全来自日志重放。
 pub struct HarnessSession {
@@ -78,6 +78,8 @@ pub struct HarnessRuntime {
     pub container: Option<ContainerSession>,
     /// M1：经 CDP 导出/导入浏览器登录状态
     pub browser: Option<BrowserManager>,
+    /// 文档 15：agent 定义、权限、工具、skills 的运行时
+    pub agent: Arc<AgentRuntime>,
 }
 
 #[async_trait]
@@ -140,14 +142,13 @@ pub struct HarnessToolProvider {
 #[async_trait]
 impl ToolProvider<HarnessSession> for HarnessToolProvider {
     async fn tools(&self, _session: &HarnessSession) -> Result<Vec<Tool>> {
-        let write_schema: JsonObject = serde_json::from_value(json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "content": {"type": "string"}
-            },
-            "required": ["path", "content"]
-        }))?;
+        // 文档 15：工具清单来自 jita-agent 的 Registry，并按当前 agent 的权限过滤。
+        // 保留 write_file 别名（既有会话日志与验收依赖它）与 jita 的两个外部副作用工具。
+        let mut out = Vec::new();
+        for d in self.runtime.agent.descriptors() {
+            let schema: JsonObject = serde_json::from_value(d.schema)?;
+            out.push(Tool::new(d.name, d.description, Arc::new(schema)));
+        }
         let external_schema: JsonObject = serde_json::from_value(json!({
             "type": "object",
             "properties": {
@@ -156,24 +157,18 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             },
             "required": ["command"]
         }))?;
-        Ok(vec![
-            Tool::new(
-                "write_file",
-                "写入工作区文件（内部操作，重做无代价）",
-                Arc::new(write_schema),
-            ),
-            // 文档 02：agent 自带的外部工具也套同一套意图/完成记录与重做规则
-            Tool::new(
-                "external_push",
-                "git push / 建 PR（外部可核对，带幂等键）",
-                Arc::new(external_schema.clone()),
-            ),
-            Tool::new(
-                "send_message",
-                "发消息 / 第三方 API（外部不可核对，不自动重做）",
-                Arc::new(external_schema),
-            ),
-        ])
+        // 文档 02：外部工具也套同一套意图/完成记录与重做规则
+        out.push(Tool::new(
+            "external_push",
+            "git push / 建 PR（外部可核对，带幂等键）",
+            Arc::new(external_schema.clone()),
+        ));
+        out.push(Tool::new(
+            "send_message",
+            "发消息 / 第三方 API（外部不可核对，不自动重做）",
+            Arc::new(external_schema),
+        ));
+        Ok(out)
     }
 
     async fn call(
@@ -238,6 +233,77 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             _ => SideEffectClass::Internal,
         };
 
+        // 文档 15：权限闸门（agent 规则 + 用户保存的「总是允许」规则）。
+        // 外部副作用工具沿用文档 02 的规则，不走 agent 权限。
+        if !matches!(tool_name, "external_push" | "send_message") {
+            let action = self
+                .runtime
+                .agent
+                .tools
+                .get(tool_name)
+                .map(|t| t.action().to_owned())
+                .unwrap_or_else(|| tool_name.to_owned());
+            let resource = args
+                .get("path")
+                .or_else(|| args.get("filePath"))
+                .and_then(Value::as_str)
+                .unwrap_or("*")
+                .to_owned();
+            let decision = self
+                .runtime
+                .agent
+                .permission_gate
+                .lock()
+                .unwrap()
+                .ask(&action, &[resource.clone()], &format!("允许 {action} {resource}？"));
+            match decision {
+                jita_agent::Decision::Allow => {}
+                jita_agent::Decision::Deny => {
+                    // 拒绝也写进日志，替补后能重放「为什么没执行」
+                    let mut log = self.runtime.log.lock().unwrap();
+                    log.append(
+                        RecordKind::ClientInstruction,
+                        json!({
+                            "permission_denied": {
+                                "tool": tool_name,
+                                "action": action,
+                                "resource": resource,
+                                "agent": self.runtime.agent.agent_id,
+                            }
+                        }),
+                        |_| {},
+                    )
+                    .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
+                    return Err(ErrorData::internal_error(
+                        format!("agent {} 拒绝执行 {tool_name}", self.runtime.agent.agent_id),
+                        None,
+                    ));
+                }
+                jita_agent::Decision::Ask(req) => {
+                    self.runtime.agent.pending.lock().unwrap().push(req.clone());
+                    // 待批准也写进日志，替补后可重放
+                    let mut log = self.runtime.log.lock().unwrap();
+                    log.append(
+                        RecordKind::ClientInstruction,
+                        json!({
+                            "permission": {
+                                "id": req.id,
+                                "action": req.action,
+                                "resources": req.resources,
+                                "message": req.message,
+                            }
+                        }),
+                        |_| {},
+                    )
+                    .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
+                    return Err(ErrorData::internal_error(
+                        format!("等待用户批准：{} {}", req.action, req.resources.join(",")),
+                        None,
+                    ));
+                }
+            }
+        }
+
         if !has_intent {
             let mut log = self.runtime.log.lock().unwrap();
             log.append(
@@ -274,24 +340,40 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 "idempotency_key": idempotency_key,
                 "external": true,
             })
+        } else if tool_name == "write_file" && self.runtime.container.is_some() {
+            // M1：容器执行保留原有语义（intent_key 等参数不变）
+            let c = self.runtime.container.as_ref().unwrap();
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ErrorData::invalid_params("write_file: missing `path`", None))?;
+            let content = args
+                .get("content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ErrorData::invalid_params("write_file: missing `content`", None))?;
+            c.exec_write_file(path, content)
+                .map_err(|e| ErrorData::internal_error(format!("container tool: {e}"), None))?;
+            json!({ "path": path, "bytes": content.len() })
         } else {
-            match &self.runtime.container {
-                Some(c) => {
-                    let path = args.get("path").and_then(Value::as_str).ok_or_else(|| {
-                        ErrorData::invalid_params("write_file: missing `path`", None)
-                    })?;
-                    let content = args.get("content").and_then(Value::as_str).ok_or_else(|| {
-                        ErrorData::invalid_params("write_file: missing `content`", None)
-                    })?;
-                    c.exec_write_file(path, content).map_err(|e| {
-                        ErrorData::internal_error(format!("container tool: {e}"), None)
-                    })?;
-                    json!({ "path": path, "bytes": content.len() })
-                }
-                None => WriteFileTool
-                    .execute(&args, &self.runtime.workspace)
-                    .map_err(|e| ErrorData::internal_error(format!("tool: {e}"), None))?,
-            }
+            // 文档 15：统一走 jita-agent 的工具注册表（24 个工具 + 别名）
+            let session_dir = self
+                .runtime
+                .log_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            let ctx = self.runtime.agent.tool_context(
+                self.runtime.workspace.clone(),
+                &self.runtime.agent.agent_id,
+                session_dir,
+            );
+            let result = self
+                .runtime
+                .agent
+                .tools
+                .execute(tool_name, &args, &ctx)
+                .map_err(|e| ErrorData::internal_error(format!("tool {tool_name}: {e}"), None))?;
+            result.structured
         };
 
         // 文档 02：工具返回后、结果提交之前打工作区快照，hash T 与结果
@@ -430,6 +512,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         bm.import(&raw)?;
     }
 
+    let agent_runtime = Arc::new(AgentRuntime::new(&cfg.workspace, None));
     let runtime = Arc::new(HarnessRuntime {
         log: Mutex::new(log),
         cache: Mutex::new(MessageCache::default()),
@@ -438,6 +521,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         checkpointer,
         container,
         browser,
+        agent: agent_runtime.clone(),
     });
 
     // GDK 的 messages_since_kickoff 需要一个用户消息作为回合起点。
@@ -467,8 +551,13 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     // goose-providers 的真实模型调用，模型返回的 tool_calls 由同一个
     // ToolOperation 执行，会话日志格式不变。
     let infer: Arc<dyn Inference<HarnessSession, ConversationEffect>> = if cfg.provider {
-        let pcfg = crate::provider::ProviderConfig::from_env()?
+        let mut pcfg = crate::provider::ProviderConfig::from_env()?
             .context("--provider 需要配置模型提供方（JITA_PROVIDER_BASE_URL 或客户端「凭据」页）")?;
+        // 文档 15：没有显式 system prompt 时，用 agent 组装的完整提示词
+        // （身份/环境/instructions/agent 提示/工具清单/副作用约束）。
+        if !pcfg.system_explicit {
+            pcfg.system_prompt = agent_runtime.system_prompt(&cfg.workspace);
+        }
         Arc::new(crate::provider::ProviderInference::new(&pcfg, cfg.steps)?)
     } else {
         Arc::new(ScriptedInference {

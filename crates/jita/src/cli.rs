@@ -43,6 +43,37 @@ pub enum Command {
         #[command(subcommand)]
         command: CloudCommand,
     },
+    /// agent 定义、工具与运行（文档 15）
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    /// 列出全部 agent（内置 + 自定义）
+    List,
+    /// 查看一个 agent 的定义与权限规则
+    Show { id: String },
+    /// 列出可用工具（按 agent 权限过滤）
+    Tools {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// 用指定 agent 跑一个会话
+    Run {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        steps: usize,
+        #[arg(long)]
+        agent: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

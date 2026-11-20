@@ -22,6 +22,7 @@ jita-protocol = { workspace = true }
 jita-arbiter = { workspace = true }
 jita-core = { workspace = true }
 jita-session = { workspace = true }
+jita-agent = { workspace = true }
 jita-local-models = { workspace = true, optional = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

@@ -28,6 +28,9 @@ pub struct ProviderConfig {
     pub api_key: String,
     pub model: String,
     pub system_prompt: String,
+    /// 用户是否显式配置了 system prompt（环境变量或配置文件）。
+    /// 为 false 时 `run_gdk` 会用 agent 组装的完整 system prompt 覆盖默认值。
+    pub system_explicit: bool,
 }
 
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
@@ -45,6 +48,7 @@ impl ProviderConfig {
                     api_key: std::env::var("JITA_PROVIDER_API_KEY").unwrap_or_default(),
                     model: env_or("JITA_PROVIDER_MODEL", DEFAULT_MODEL),
                     system_prompt: env_or("JITA_PROVIDER_SYSTEM", DEFAULT_SYSTEM),
+                    system_explicit: std::env::var("JITA_PROVIDER_SYSTEM").is_ok(),
                 }));
             }
         }
@@ -65,6 +69,7 @@ impl ProviderConfig {
             base_url: s.base_url.trim().trim_end_matches('/').to_owned(),
             api_key: s.api_key,
             model: non_empty_or(s.model, DEFAULT_MODEL),
+            system_explicit: !s.system_prompt.trim().is_empty(),
             system_prompt: non_empty_or(s.system_prompt, DEFAULT_SYSTEM),
         }))
     }
