@@ -21,6 +21,7 @@ cargo run -- agent permission allow external_directory /tmp/x   # 批准工作�
 cargo run -- agent subtask list --dir DIR      # task 工具登记的子任务（run 可真实起子会话）
 cargo run -- agent title --session S --dir DIR --model   # 用真实模型生成会话标题
 cargo run -- agent config                                  # config.toml 解析结果 + 实际生效的 instructions
+cargo run -- agent tools                                   # 全部工具（含量精确名 + 主模型可见/命名空间分类）
 JITA_INSTRUCTION_CLAUDE=0 cargo run -- agent config       # 关闭 CLAUDE.md 回退（只用 AGENTS.md）
 cargo build -p jita --no-default-features   # 无图形依赖的构建（服务器 / 容器）
 ```
@@ -37,6 +38,14 @@ instructions：逐级发现 `AGENTS.md`（同目录优先于 `CLAUDE.md`，后�
 工作区外路径：工具默认只访问工作区内文件；访问外部路径（绝对路径或 `~/...`）需
 `external_directory` 权限（默认询问，可用 `jita agent permission allow external_directory <dir>`
 持久化批准），路径动作会展开 `~` / `$HOME`。
+
+工具族（阶段 L）：`worktree_create/list/remove`（真实 `git worktree`）、
+`artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、
+`list_mcp_resources`/`read_mcp_resource`/`list_mcp_events`、`models`、`session_read`
+都是真实动作，且注册了 opencode 精确名。这些命名空间子工具 `direct=false`，不直接暴露给
+主模型（避免撑大小模型工具集），由 `codemode` 编排或按名调用；`codemode` 会真实执行调用
+计划并把副作用结果写进会话日志。`jita agent tools` 的 `model_visible`/`namespaced`
+字段可核对分流。
 
 agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 `.jita/config.toml`
 合并，支持内联 agents/命令、额外 instructions/skills/references、全局权限、default_agent、

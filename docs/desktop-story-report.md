@@ -164,3 +164,15 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 补充可见证据（已通过）：`cargo test -p jita-agent permission::tests`（3 项：越界纯函数 / 默认 ask 规则 / 路径动作 `~` 展开）、`cargo test -p jita-agent tools::tests::safe_path_*`（2 项：默认拒绝越界 / `allow_external` 放行）、`cargo test -p jita --test external_directory`（2 项端到端：默认被拦写 permission 记录且工具不执行 / `jita agent permission allow` 批准后外部文件真正写入、chain_valid、意图/完成记录齐全）、`cargo test --workspace` 202/0、`verify-milestones.sh all` exit=0（255 ok）。
 
 > 安全说明：阶段 K 前 `safe_path` 对绝对路径（哪怕 `/etc/passwd`）只要不含 `..` 就放行，`read`/`edit` 会静默读写工作区外文件。阶段 K 后越界路径默认需 `external_directory` 权限批准（默认 `ask`），修复该缺口；M0–M5 脚本模式工具都在工作区内（相对路径），零回归。
+
+## agent 阶段 L 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-L-gui/home`，会话目录 `/tmp/jita-L-gui/sessions` 由 provider mock 产生：模型返回 `codemode` 调用，计划编排 `artifact_create` + `automation_create` 两个命名空间子工具）。截图见 `docs/story-shots/30`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| L1 codemode 编排命名空间子工具 | `launch_app`（带该 sessions 目录）→ `focus_window` → `screenshot` | GUI 时间线渲染 `· codemode {…"calls":[{"tool":"artifact_create"… → 完成` 工具行；`dev tui` 的 RESULT 记录含 `results`（`artifact_create`/`automation_create` 各 `ok:true`、`executed:2`）；工作区 `.jita/artifacts/report.txt`（`from codemode`）与 `.jita/automations/nightly.json`（`enabled:true`）真实落盘，证明阶段 L 的真实动作工具族经 codemode 编排执行、副作用在真实桌面可见 | `30-codemode-namespaced-tools.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent actions::tests`（5 项：worktree 走真实 `git worktree add/list/remove`、artifact 全 CRUD、automation create/list/pause/resume/delete 的 enabled 状态持久化、models/mcp/session_read 可调用、名称防穿越）、`cargo test -p jita-agent codemode::tests`（3 项：真实执行命名空间子工具计划、deny 规则不可借 codemode 绕过、禁止嵌套 codemode）、`cargo test -p jita-agent tools::tests::namespaced_subtools_hidden_from_model_but_in_full_registry`（1 项：主模型清单不含命名空间子工具、全量清单含）、`cargo test -p jita --test agent_actions`（1 项端到端：codemode 编排 `artifact_create` 真实写文件、chain_valid、意图/完成记录齐全）、`jita agent tools` 输出 49 全量 / 32 主模型 / 17 命名空间分类、`cargo test --workspace` 211/0、`verify-milestones.sh all` exit=0（261 ok）。
+
+> 回归说明：阶段 L 初把 18 个精确子工具直接注册进主模型工具清单，导致 M0 的 `qwen3.5:0.8b` 面对 49 个工具不再产生 tool_call（`m0_local_small_model_drives_a_real_tool_call` 失败）。按 opencode `core/tool.ts` 的 `Policy.direct` 修正：命名空间/codemode 子工具 `direct=false` 不进主模型清单，由 codemode catalog 编排；`AgentRuntime::descriptors()` 改用 `model_descriptors`（只 direct）。修复后 M0 **真实通过（非跳过）**，全量 211/0。顺带消除 `codemode` 的虚标：此前注释声称「上层会按计划逐个调用」、代码只返回契约从未执行，阶段 L 改为真实执行调用计划。

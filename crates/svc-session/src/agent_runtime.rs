@@ -142,11 +142,14 @@ impl AgentRuntime {
         self.registry.get(&self.agent_id)
     }
 
-    /// 模型可见的工具定义（按 agent 权限过滤；额外保留 jita 的两个外部副作用工具）。
+    /// 模型可见的工具定义（文档 15 阶段 L：只含 `direct()` 工具 + 按 agent 权限过滤）。
+    /// 命名空间 / codemode 子工具（worktree_create、artifact_read…）不进主模型清单，
+    /// 避免撑大小模型工具集（M0 的 0.8b 小模型回归防护，对齐 opencode
+    /// `core/tool.ts` 的 `Policy.direct`）；它们由 codemode catalog 编排或按名调用。
     pub fn descriptors(&self) -> Vec<ToolDescriptor> {
         match self.agent() {
-            Some(agent) => self.tools.allowed_descriptors(agent),
-            None => self.tools.descriptors(),
+            Some(agent) => self.tools.model_descriptors(agent),
+            None => self.tools.model_descriptors_all(),
         }
     }
 

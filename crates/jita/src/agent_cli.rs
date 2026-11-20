@@ -215,7 +215,19 @@ pub fn run(command: AgentCommand) -> Result<()> {
                 }
                 None => tools.names(),
             };
-            println!("{}", json!({ "count": names.len(), "tools": names }));
+            // 文档 15 阶段 L：全量清单含命名空间子工具，另列主模型可见（direct）
+            // 工具数与命名空间工具名，让 Policy.direct 分流在命令输出里可见。
+            let namespaced = tools.namespaced_names();
+            let model_visible = tools.model_descriptors_all().len();
+            println!(
+                "{}",
+                json!({
+                    "count": names.len(),
+                    "tools": names,
+                    "model_visible": model_visible,
+                    "namespaced": namespaced,
+                })
+            );
             Ok(())
         }
         AgentCommand::Title { session, dir, model } => {

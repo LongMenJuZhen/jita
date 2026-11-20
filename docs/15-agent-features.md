@@ -15,8 +15,10 @@
 | agent 选择 | Tab 切换、`@general` 提及、hidden 不进补全 | `jita agent list|show|run`、GUI Tab / `@`、composer |
 | 权限 | `Rule{action,resource,effect: allow\|deny\|ask}`、last-match 通配、默认 `* allow` + `read *.env ask` + `external_directory ask`；请求回复 `once/always/reject`；`external_directory`/`read`/`edit` 路径动作、`~`/`$HOME` 展开；越界路径走 external_directory 询问，批准后放行 | `jita_agent::permission`（`external_directory()`） + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门 |
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
-| 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` | `tools::meta` |
-| 工具（其它） | `image-generate`、`video-generate`、`mcp-resource`、`mcp-events`、`opencode`、`codemode` | `tools::media` / `tools::meta` / `tools::codemode` |
+| 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` + 真实动作子工具 `artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、`session_read` | `tools::meta` / `tools::actions` |
+| 工具（其它） | `image-generate`(精确名 `experimental_image_generate`)、`video-generate`(`experimental_video_generate`)、`mcp-resource`、`mcp-events`、`opencode`、`codemode` + `opencode` 命名空间真实动作 `worktree_create/list/remove`、`models`、`list_mcp_resources`/`read_mcp_resource`/`list_mcp_events` | `tools::media` / `tools::meta` / `tools::codemode` / `tools::actions` |
+| 工具 `Policy.direct` 分流（阶段 L） | `core/tool.ts:63-115` 的 `Policy{hidden,direct}`、`snapshot(permissions)`；命名空间/codemode 子工具 `direct=false`，不进主模型清单，由 codemode catalog 编排或按名调用（既保持小模型工具集稳定，又不丢精确名） | `tools::Tool::direct` / `Registry::model_descriptors` / `AgentRuntime::descriptors` / `jita agent tools` 分类输出 |
+| `codemode`（阶段 L） | opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为**按调用计划逐个真实执行**工具（含命名空间子工具），结果随完成记录写日志 | `tools::codemode`（真实执行，非仅返回契约） |
 | 系统提示 | 环境信息 + instructions（`AGENTS.md` 优先、`CLAUDE.md` 回退、全局 `~/.claude/CLAUDE.md` 回退、`instruction` 配置 + config.instructions 路径/glob/URL、global 先渲染） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction`（`prefer_agents`/`discover_with_home`） / `config` |
 | 上下文 | compaction（压缩，含运行时自动压缩 auto/buffer/keep/background）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` / `CompactionSettings` / `compact_view`；`ProviderInference::infer` 请求边界折叠 |
 | 命令 | `/command` markdown：`description`、`agent`、`model`、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`!`shell`、@file；config.commands 内联定义 | `command` + `config::inline_commands`（GUI/CLI 合并） |
@@ -85,6 +87,16 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
    规则）、`safe_path` 越界拦截 + `allow_external` 授权、GDK `call()` 越界改用
    `external_directory` 动作询问（放行后传 `allow_external`）、`write` 工具获批后直接写
    外部路径；`AgentInfo.options`（agent 级 provider 参数）透传到 `model_overrides`。
+12. **L 工具族真实化 + 精确名对齐 + Policy.direct**：阶段 A–K 的 `opencode`/`artifact`/
+    `automation`/`mcp-*` 只返回元信息或登记一条记录，是虚标。阶段 L 对照 opencode
+    `tool/plugin/{opencode,artifact,automation,session-search,mcp-resource,mcp-events}.ts`
+    新增 `tools/actions.rs`：worktree 走真实 `git worktree`（create/list/remove，纯本地）、
+    artifact/automation 走 `.jita/` 文件 CRUD / enabled 状态机、mcp 精确名复用现有桥、
+    `models`（离线本地清单）、`session_read`；注册 17 个真实动作 + `experimental_*` 精确名别名。
+    对齐 `Policy.direct`：命名空间子工具 `direct=false` 不进主模型清单（消除把 49 个工具
+    塞给 0.8b 小模型导致的 M0 回归），由 codemode catalog 编排——`codemode` 从「只返回
+    计划」升级为**真实执行计划**（消除虚标）。`jita agent tools` 输出 `model_visible`/
+    `namespaced` 分类作可见证据。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -98,14 +110,24 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   （rust-analyzer/gopls/tsserver…）需要用户本机安装并在 `config.lsp` 声明；未配置时明确报错。
 - formatter：内置表按扩展名探测可执行文件，机器上没装对应格式化器就跳过（不静默改文件）。
 - config.references 的 `git` 源只保留解析，不做 clone（需网络 + 凭据）；`local` 源完整可用。
-- config 的声明式字段（`watcher`/`plugins`/`mcp`/`worktree`/`warming`/
-  `websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`）保留解析，不假装接线：
-  它们要么需要外部服务，要么与 jita「日志即真相 + 单机离线」的架构不同。
+- config 的声明式字段保留解析。这里**如实区分**（对照 opencode v2.3.0 源码核查，避免
+  用「需外部服务/架构不同」一句话把能本地做的也搪塞过去）：
+  - 已真实接线：`worktree` 通过阶段 L 的 `worktree_create/list/remove` 工具落地（纯本地
+    `git worktree`，无网络/凭据）；`mcp` 的 stdio 部分在阶段 E 已实现；`tool_output` 的
+    截断阈值在 `Registry::execute` 已有（`config` 阈值接线列后续）。
+  - **纯本地可做、尚未接线的**（诚实记为待补，不是「不能做」）：`snapshots`（本地 git
+    object 快照 / revert）、`share`（把 `*.hlog` 导出本地 HTML/JSON）、`tool_output`（截断
+    输出落盘保留）、`media`（图片尺寸/base64 归一化）、`watcher.ignore`（FS 监听）、
+    `experimental` 的多数本地 flag。这些 opencode 侧都有纯本地消费实现，与「日志即真相」
+    架构不冲突，列入后续阶段，**不谎称已接线**。
+  - 确实需要外部服务/凭据的：`plugins`（npm/Node 生态）、`warming`（真实 LLM keep-alive）、
+    `websearch`（搜索后端）、远程 MCP HTTP/OAuth、instruction/skill 的 URL 源、references 的
+    git clone。
 - 自动压缩是 **opt-in**（`auto` 默认 false，可 `JITA_COMPACT_AUTO=1` 或 config 开启）：
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–K）
+## 6. 实现状态与证据（阶段 A–L）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -128,15 +150,21 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 运行时自动压缩（provider 请求边界折叠、脚本零回归、config/环境变量驱动） | `cargo test -p jita-agent session::tests`（6 项）、`cargo test -p jita-session provider::tests::compact_request_messages_folds_only_when_enabled`、`cargo test -p jita --test agent_compaction`（5 项端到端：脚本默认/脚本开启不折叠回归防护/provider 请求含 `<compaction>`/默认不压缩/config.toml 驱动） |
 | instruction 发现语义（AGENTS.md 优先 / CLAUDE.md 回退 / 全局 `~/.claude/CLAUDE.md` 回退 / global 先 / claude 开关） | `cargo test -p jita-agent instruction::tests`（3 项：回退不重复、全局回退与顺序、claude 开关）、`cargo test -p jita --test instruction_cli`（2 项端到端：`jita agent config` 的 `discovered_instructions` 在真实命令里体现语义）；真窗口冒烟截图 `docs/story-shots/28` |
 | external_directory 权限动作（越界路径询问/批准后放行、`~`/`$HOME` 展开、路径动作资源匹配） | `cargo test -p jita-agent permission::tests`（3 项：越界纯函数/默认 ask/路径动作展开）+ `tools::tests::safe_path_*`（2 项）、`cargo test -p jita --test external_directory`（2 项端到端：默认被拦写 permission 记录工具不执行 / `jita agent permission allow` 批准后外部文件真正写入）；真窗口截图 `docs/story-shots/29` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **202 passed / 0 failed**（`verify-milestones.sh all` exit=0，255 ok） |
+| 工具族真实化 + 精确名 + Policy.direct + codemode 真实执行（阶段 L） | `cargo test -p jita-agent actions::tests`（5 项：worktree 真实 git add/list/remove、artifact CRUD、automation 生命周期、models/mcp/session_read、名称防穿越）+ `codemode::tests`（3 项：真实执行命名空间子工具、deny 不可借 codemode 绕过、禁嵌套）+ `tools::tests::namespaced_subtools_hidden_from_model_but_in_full_registry`（1 项）、`cargo test -p jita --test agent_actions`（1 项端到端：codemode 编排 `artifact_create` 真实写文件、链完整）；`jita agent tools` 输出 49 全量 / 32 主模型 / 17 命名空间；M0 小模型真实通过（非跳过）；真窗口截图 `docs/story-shots/30` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **211 passed / 0 failed**（`verify-milestones.sh all` exit=0，261 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
 - `webfetch` / `websearch` / `image-generate` / `video-generate`：无外部服务时**明确报错**而不是静默成功；单机离线仍可用脚本模式（这是 jita 的设计目标）。
-- `codemode`：opencode 执行模型写的 TypeScript；Rust 版返回工具契约与调用计划（不引入 JS 运行时），由会话层逐个执行并写日志。
+- `codemode`：opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为让模型提交
+  调用计划、由本工具（阶段 L 起）**逐个真实执行**并返回结果（此前「上层会按计划执行」只是
+  注释、代码从未执行，阶段 L 已消除该虚标）；不执行任意代码，只执行注册工具。
 - `task` / `subagent`：登记子任务并校验 agent 类型；真实子会话循环由 `jita-session` 的 `run_gdk` 复用（同一套会话日志与重做规则）。
 - `title` / `summary` / `compaction`：提供 opencode 的提示词 + 确定性 fallback；`--model` 时用配置的 OpenAI 兼容端点调模型（未配置/失败显式降级）；结果由 CLI 返回，不写回 `*.hlog`（会话日志仍只存原始消息）。
-- `artifact` / `automation` / `mcp-events`：登记/读取工作区 `.jita/` 下的结构化记录，不依赖云端。
+- `artifact` / `automation` / `mcp-events`：除原有登记工具外，阶段 L 补齐精确名子工具的
+  真实 CRUD / enabled 状态机 / 资源列举（`actions.rs`），全部走工作区 `.jita/` 本地文件，
+  不依赖云端。automation 只做登记与状态管理，真实 cron/event 调度 + LLM 触发需常驻进程，
+  属后续能力（不谎称已有调度器）。
 - MCP：`mcp.json` 配置 + stdio JSON-RPC 客户端（`initialize` / `tools/list` / `tools/call`，含真实 mock server 端到端测试）；未接 HTTP/远程 MCP transport（需要真实服务端）。
 - 会话真相仍在 `*.hlog`；所有 agent 输出都走文档 02 的意图/完成记录。
 
@@ -158,4 +186,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - **阶段 K**：构造含 `external_directory` 权限记录的会话，GUI 时间线渲染
   「权限 · 待批准 external_directory · /tmp/jita-k-gui/outside」卡片 + 「总是允许」
   按钮，证明越界路径权限动作在真实桌面可见；截图 `docs/story-shots/29`。
+- **阶段 L**：构造 provider mock 让模型返回 `codemode` 调用（计划编排
+  `artifact_create` + `automation_create`），GUI 时间线渲染
+  `· codemode {"intent":"阶段 L: 经 codemode 编排命名空间子工具","calls":[{"tool":"artifact_create"… → 完成`
+  工具行，且 `.jita/artifacts/report.txt` 与 `.jita/automations/nightly.json` 真实落盘——
+  证明命名空间子工具经 codemode 编排在真实桌面可见、副作用真实生效；截图
+  `docs/story-shots/30`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

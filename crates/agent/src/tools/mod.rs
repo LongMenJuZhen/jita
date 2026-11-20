@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use crate::definition::AgentInfo;
 use crate::permission::{PermissionEffect, PermissionGate, evaluate, expand_home, external_directory};
 
+pub mod actions;
 pub mod codemode;
 pub mod fs;
 pub mod media;
@@ -172,6 +173,14 @@ pub trait Tool: Send + Sync {
     fn action(&self) -> &'static str {
         self.name()
     }
+    /// 是否直接暴露给主模型（对齐 opencode `core/tool.ts` 的 `Policy.direct`）。
+    /// 命名空间 / codemode 子工具（worktree_create、artifact_read、
+    /// list_mcp_resources…）返回 false：不进主模型的 tools 清单，但仍可通过
+    /// codemode 编排、按名字调用（Registry::get/execute）与 CLI 全量查看。
+    /// 这样小模型面对的核心工具集保持稳定，同时精确子工具不丢失。
+    fn direct(&self) -> bool {
+        true
+    }
     fn parameters(&self) -> Value;
     fn execute(&self, args: &Value, ctx: &ToolContext) -> Result<ToolResult>;
 }
@@ -194,7 +203,7 @@ impl Registry {
         let mut reg = Self {
             tools: BTreeMap::new(),
         };
-        let tools: Vec<Arc<dyn Tool>> = vec![
+        let mut tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(fs::ReadTool),
             Arc::new(fs::WriteTool),
             Arc::new(fs::EditTool),
@@ -221,6 +230,8 @@ impl Registry {
             Arc::new(codemode::CodeModeTool),
             Arc::new(crate::lsp::LspDiagnosticsTool),
         ];
+        // 文档 15 阶段 L：opencode 精确子工具族（真实动作，见 actions.rs）。
+        tools.extend(actions::tools());
         for t in tools {
             reg.tools.insert(t.name().to_owned(), t);
         }
@@ -230,6 +241,9 @@ impl Registry {
         reg.alias("todoread", "todo-read");
         reg.alias("bash", "shell");
         reg.alias("subagent", "task");
+        // 文档 15 阶段 L：opencode 精确工具名 → jita 规范名。
+        reg.alias("experimental_image_generate", "image-generate");
+        reg.alias("experimental_video_generate", "video-generate");
         reg
     }
 
@@ -270,6 +284,48 @@ impl Registry {
                 description: tool.description().to_owned(),
                 schema: tool.parameters(),
             })
+            .collect()
+    }
+
+    /// 文档 15 阶段 L：给**主模型**的工具定义——只含 `direct()` 工具，
+    /// 再按 agent 权限过滤（对齐 opencode `core/tool.ts` 的 `Policy.direct` +
+    /// `snapshot(permissions)`）。命名空间/codemode 子工具（worktree_create、
+    /// artifact_read…）不进这里，因此小模型面对的核心工具集保持稳定；
+    /// 它们改由 codemode catalog 编排或按名字调用。
+    pub fn model_descriptors(&self, agent: &AgentInfo) -> Vec<ToolDescriptor> {
+        self.tools
+            .iter()
+            .filter(|(_, tool)| tool.direct())
+            .filter(|(_, tool)| {
+                evaluate(tool.action(), "*", &agent.permissions).effect != PermissionEffect::Deny
+            })
+            .map(|(name, tool)| ToolDescriptor {
+                name: name.clone(),
+                description: tool.description().to_owned(),
+                schema: tool.parameters(),
+            })
+            .collect()
+    }
+
+    /// 无 agent（无法确定权限）时的主模型工具清单：只含 direct 工具。
+    pub fn model_descriptors_all(&self) -> Vec<ToolDescriptor> {
+        self.tools
+            .iter()
+            .filter(|(_, tool)| tool.direct())
+            .map(|(name, tool)| ToolDescriptor {
+                name: name.clone(),
+                description: tool.description().to_owned(),
+                schema: tool.parameters(),
+            })
+            .collect()
+    }
+
+    /// 命名空间 / codemode 子工具名（`direct()==false`），供 CLI 全量展示。
+    pub fn namespaced_names(&self) -> Vec<String> {
+        self.tools
+            .iter()
+            .filter(|(_, tool)| !tool.direct())
+            .map(|(name, _)| name.clone())
             .collect()
     }
 
@@ -320,6 +376,10 @@ impl Tool for AliasTool {
     }
     fn action(&self) -> &'static str {
         self.inner.action()
+    }
+    /// 文档 15 阶段 L：别名与被别名工具保持同一 direct 策略。
+    fn direct(&self) -> bool {
+        self.inner.direct()
     }
     fn parameters(&self) -> Value {
         self.inner.parameters()
@@ -407,6 +467,36 @@ mod tests {
         for d in reg.descriptors() {
             assert_eq!(d.schema["type"], "object", "{} 缺 schema", d.name);
         }
+    }
+
+    #[test]
+    fn namespaced_subtools_hidden_from_model_but_in_full_registry() {
+        let reg = Registry::all();
+        let all = reg.names();
+        // 精确名都在全量清单里（codemode catalog / CLI 可见、可按名字调用）
+        for n in [
+            "worktree_create",
+            "worktree_list",
+            "worktree_remove",
+            "artifact_read",
+            "automation_pause",
+            "list_mcp_resources",
+            "models",
+        ] {
+            assert!(all.contains(&n.to_owned()), "全量清单缺精确名 {n}");
+        }
+        assert!(reg
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "worktree_create"));
+        // 主模型清单只含 direct 工具：不含命名空间子工具，但保留核心工具与别名
+        let model = reg.model_descriptors_all();
+        let mnames: Vec<String> = model.into_iter().map(|d| d.name).collect();
+        assert!(!mnames.contains(&"worktree_create".to_owned()));
+        assert!(mnames.contains(&"write_file".to_owned()));
+        assert!(mnames.contains(&"read".to_owned()));
+        assert!(mnames.len() < all.len());
+        assert!(!reg.namespaced_names().is_empty());
     }
 
     #[test]
