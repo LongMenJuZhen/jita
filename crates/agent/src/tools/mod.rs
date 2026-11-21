@@ -71,6 +71,12 @@ pub struct ToolContext {
     pub network: bool,
     /// 输出字符上限（opencode 也截断大输出）
     pub output_limit: usize,
+    /// 文档 15 阶段 S：config.tool_output.max_lines 行数上限（None = 不按行截断）
+    pub output_line_limit: Option<usize>,
+    /// 文档 15 阶段 S：config.worktree.directory（None = 默认 .jita/worktrees）
+    pub worktree_dir: Option<PathBuf>,
+    /// 文档 15 阶段 S：config.snapshots 开关（供 snapshot_* 工具）
+    pub snapshots_enabled: bool,
 }
 
 impl ToolContext {
@@ -89,6 +95,9 @@ impl ToolContext {
             allow_external: false,
             network: true,
             output_limit: 50_000,
+            output_line_limit: None,
+            worktree_dir: None,
+            snapshots_enabled: true,
         }
     }
 
@@ -368,24 +377,49 @@ impl Registry {
             .get(name)
             .ok_or_else(|| anyhow::anyhow!("未知工具：{name}"))?;
         let mut result = tool.execute(args, ctx)?;
-        if result.output.chars().count() > ctx.output_limit {
-            let full = result.output.clone();
-            let truncated: String = full.chars().take(ctx.output_limit).collect();
+        let full = result.output.clone();
+        // 文档 15 阶段 S 第一批：config.tool_output.max_lines 按行截断。
+        // 诚实边界：v2.3.0 `tool-output.ts::truncate` 是「一次取 min(行边界, 字节边界)」，
+        // 这里是「先按行裁、再按字符裁」两遍近似；对齐一次取 min 留到阶段 S 完整收尾。
+        let mut line_truncated = false;
+        let mut line_count = 0usize;
+        let mut base = full.clone();
+        if let Some(max_lines) = ctx.output_line_limit {
+            let lines: Vec<&str> = base.lines().collect();
+            line_count = lines.len();
+            if lines.len() > max_lines {
+                base = lines[..max_lines].join("\n");
+                line_truncated = true;
+            }
+        }
+        let char_truncated = base.chars().count() > ctx.output_limit;
+        if line_truncated || char_truncated {
+            let truncated: String = base.chars().take(ctx.output_limit).collect();
+            let mut note = format!("共 {} 字符", full.chars().count());
+            if line_truncated {
+                note = format!("共 {} 行 / {} 字符", line_count, full.chars().count());
+            }
             // 文档 15 阶段 M：截断时把完整输出落盘并返回可回读路径（opencode
             // tool-output.ts 的 RETENTION / outputPath 语义）。
             let saved = ctx.persist_tool_output(&full);
             result.output = format!(
-                "{truncated}\n…[输出已截断，共 {} 字符{}]",
-                full.chars().count(),
+                "{truncated}\n…[输出已截断，{note}{}]",
                 saved
                     .as_deref()
                     .map(|p| format!("，完整输出：{p}"))
                     .unwrap_or_default()
             );
             result.structured["truncated"] = json!(true);
+            if line_truncated {
+                result.structured["line_truncated"] = json!(true);
+                result.structured["line_count"] = json!(line_count);
+            }
             if let Some(p) = saved {
                 result.structured["output_path"] = json!(p);
             }
+        } else {
+            // 按行截断但字符未超限时也要保证 output 采用按行结果。
+            result.output = base;
         }
         Ok(result)
     }
@@ -573,6 +607,43 @@ mod tests {
         let full = std::fs::read_to_string(saved).unwrap();
         assert!(full.chars().count() > 10, "落盘应为未截断的完整输出：{full:?}");
         assert!(result.output.contains("完整输出"), "提示应指向落盘文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+#[test]
+    fn output_line_limit_truncates_by_lines_and_default_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!("jita-tool-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lines.txt"), "a\nb\nc\nd\ne\n").unwrap();
+        let reg = Registry::all();
+
+        // 默认（None）：按行上限关闭，字段默认关闭保证旧行为逐字节不变
+        let clean = ToolContext::new(dir.clone());
+        assert_eq!(clean.output_line_limit, None);
+        assert_eq!(clean.worktree_dir, None);
+        assert!(clean.snapshots_enabled);
+        let base = reg
+            .execute("read", &json!({"filePath": "lines.txt"}), &clean)
+            .unwrap();
+        assert_eq!(base.structured.get("line_truncated"), None);
+        assert!(base.output.contains("    5| e"));
+
+        // max_lines = 2：按行截断，完整输出仍落盘可回读
+        let mut ctx = ToolContext::new(dir.clone());
+        ctx.output_line_limit = Some(2);
+        let result = reg
+            .execute("read", &json!({"filePath": "lines.txt"}), &ctx)
+            .unwrap();
+        assert_eq!(result.structured["line_truncated"], true);
+        assert_eq!(result.structured["line_count"], 5);
+        assert!(result.output.contains("共 5 行"), "提示应含行数：{:?}", result.output);
+        assert!(!result.output.contains("    5| e"), "第 5 行应被裁掉");
+        let saved = result.structured["output_path"]
+            .as_str()
+            .expect("按行截断也应落盘完整输出");
+        let full = std::fs::read_to_string(saved).unwrap();
+        assert!(full.contains("    5| e"), "落盘应为完整输出：{full:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

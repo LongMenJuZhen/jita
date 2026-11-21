@@ -252,3 +252,18 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 > 说明：阶段 R 对照 v2.3.0 `config/markdown.ts`（gray-matter sanitize 回退）与 `config/plugin/agent.ts`（expandPermissions 只对 pathActions 展开 home）补齐 B5 两个纯本地解析细则。`joinLegacyVariant`（v1 model+variant 合成 `model#variant`）、`nativeKeys` v1/v2 自动判定、decode 失败告警跳过等因 jita 采用「v1/v2 混合兼容解析 + 未知字段归 options」的更宽松设计，属有意保留的语义差异（详见 docs/15 第 5/6 节），不谎称逐字对齐。
 
 > 附：本阶段收尾用两个只读核对子代理并行复核 `docs/15` 对照表诚实性，据其发现修正以下确凿的过时/误导表述（均随阶段 R 提交）：对照表 `Policy{hidden,direct}` 与 v2.3.0 tag 不符（该 tag `schema/tool.ts` 无 hidden 字段，改为「direct 分流 + snapshot(permissions)」）；`MCP` 行补「stdio 客户端已实现并测试，运行时工具链仅消费 `mcp.json` 静态声明、不 spawn 进程」；第 5 节把 `worktree`/`share`/`mcp` 三个 config.toml 字段「已接线」改为「能力由工具/CLI/mcp.json 落地、字段本身零消费（阶段 S 待接）」；`snapshots` 改为「底层 Checkpointer 已实现 capture/restore、缺上层 files/diff/revert」；`instruction/skill URL 源`从「需外部服务」移除（已 fetch_text 拉取+缓存）；补注 `compaction.buffer` 语义错位（jita 字符预算 vs opencode 百分比，阶段 S 拟修）；澄清 `opencode.config.*` 是 plugin id 非 config 字段；第 6 节证据表历史快照数字统一为定性描述，唯一权威数字保留末行全量回归 243/0。
+
+## 阶段 S 第一批：config 声明式字段接线（暂停检查点，无 GUI 变更）
+
+> 用户要求暂停去配置 Cloudflare，本批收成检查点提交即停。本批为**纯配置接线、无任何 UI
+> 变更**，故本阶段**不新增真窗口截图、不虚标已验收**；真窗口冒烟与 `jita agent config`
+> 可见输出扩展随完整阶段 S 补齐。以下为可见的命令/测试证据（详见 `docs/15` 第 6 节）：
+
+- `cargo test --workspace` **246 passed / 0 failed**（新增 3 项库层单测：config 声明式字段
+  helper 解析 + serde default 零回归、environment username/timezone 注入 + 旧签名零回归、
+  output_line_limit 按行截断 + 默认关闭零回归）。
+- `./scripts/verify-milestones.sh all` exit=0（291 ok / 0 FAILED）、M0 小模型真实通过（非跳过）。
+- wasm release 1.7M；`cargo build -p jita --no-default-features` 0 个 iced/wgpu；GUI 二进制通过。
+- 诚实边界：`tool_output.max_lines` 是「先按行裁、再按字符裁」两遍近似，v2.3.0 是「一次取
+  `min(行边界, 字节边界)`」；`config.snapshots` 仅装配字段、尚无 `snapshot_*` 工具消费。
+

@@ -8,13 +8,29 @@ use crate::instruction::{self, InstructionFile};
 use crate::tools::ToolDescriptor;
 
 pub fn environment(project: &Path) -> String {
-    format!(
+    environment_with(project, None, None)
+}
+
+/// 文档 15 阶段 S：config 的 `username` / `timezone` 注入环境段（对齐 opencode
+/// `session/system-prompt.ts`）。旧签名 `environment()` 委托它、零回归。
+pub fn environment_with(
+    project: &Path,
+    username: Option<&str>,
+    timezone: Option<&str>,
+) -> String {
+    let mut s = format!(
         "Platform: {}\nWorking directory: {}\nDate: {}\nShell: sh",
         std::env::consts::OS,
         project.display(),
-        // 不引入 chrono：用系统时间的天数做一个稳定的日期标签
         days_since_epoch()
-    )
+    );
+    if let Some(u) = username.filter(|s| !s.is_empty()) {
+        s.push_str(&format!("\nUser: {u}"));
+    }
+    if let Some(tz) = timezone.filter(|s| !s.is_empty()) {
+        s.push_str(&format!("\nTimezone: {tz}"));
+    }
+    s
 }
 
 fn days_since_epoch() -> u64 {
@@ -41,6 +57,19 @@ pub fn system_prompt_with_extra(
     tools: &[ToolDescriptor],
     extra: &[InstructionFile],
 ) -> String {
+    system_prompt_with_env(agent, project, tools, extra, None, None)
+}
+
+/// 文档 15 阶段 S：完整 system prompt（含 config username/timezone 环境注入）。
+/// 旧签名委托它、零回归。
+pub fn system_prompt_with_env(
+    agent: &AgentInfo,
+    project: &Path,
+    tools: &[ToolDescriptor],
+    extra: &[InstructionFile],
+    username: Option<&str>,
+    timezone: Option<&str>,
+) -> String {
     let mut parts = vec![
         format!(
             "You are Jita, a coding agent. Active agent: {} ({}).\n{}",
@@ -52,7 +81,7 @@ pub fn system_prompt_with_extra(
                 agent.description.clone()
             }
         ),
-        format!("# Environment\n\n{}", environment(project)),
+        format!("# Environment\n\n{}", environment_with(project, username, timezone)),
     ];
     let mut files = instruction::discover(project);
     files.extend(extra.iter().cloned());
@@ -135,5 +164,32 @@ mod tests {
         assert!(prompt.contains("BASE RULE"));
         assert!(prompt.contains("CONFIG RULE SENTINEL"), "config instructions 应注入：{prompt}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+#[test]
+    fn environment_with_injects_username_timezone_and_keeps_legacy_clean() {
+        let root = std::env::temp_dir().join("jita-prompt-env-s");
+        let legacy = environment(&root);
+        assert!(legacy.contains("Platform:"));
+        assert!(!legacy.contains("User:"), "旧签名零回归：{legacy}");
+        assert!(!legacy.contains("Timezone:"));
+
+        let enriched = environment_with(&root, Some("lmz"), Some("Asia/Shanghai"));
+        assert!(enriched.starts_with(&legacy), "应在旧文本后追加：{enriched}");
+        assert!(enriched.contains("User: lmz"));
+        assert!(enriched.contains("Timezone: Asia/Shanghai"));
+
+        let agent = crate::definition::builtins()
+            .into_iter()
+            .find(|a| a.id == "build")
+            .unwrap();
+        let descriptors = Registry::all().descriptors();
+        let p = system_prompt_with_env(
+            &agent, &root, &descriptors, &[], Some("lmz"), Some("Asia/Shanghai"),
+        );
+        assert!(p.contains("User: lmz"), "完整 prompt 应含注入：{p}");
+        assert!(p.contains("Timezone: Asia/Shanghai"));
+        let p0 = system_prompt_with_extra(&agent, &root, &descriptors, &[]);
+        assert!(!p0.contains("User: lmz"), "旧签名不应注入：{p0}");
     }
 }

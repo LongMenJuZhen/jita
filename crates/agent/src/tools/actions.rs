@@ -129,7 +129,10 @@ fn git_worktrees(workspace: &Path) -> Result<Vec<Value>> {
 // external_directory 约束不触发），无需网络/凭据。
 
 fn worktrees_dir(ctx: &ToolContext) -> PathBuf {
-    ctx.workspace.join(".jita").join("worktrees")
+    // 文档 15 阶段 S：config.worktree.directory 覆盖默认 <workspace>/.jita/worktrees。
+    ctx.worktree_dir
+        .clone()
+        .unwrap_or_else(|| ctx.workspace.join(".jita").join("worktrees"))
 }
 
 fn act_worktree_create(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {

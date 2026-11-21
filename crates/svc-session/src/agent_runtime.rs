@@ -174,8 +174,11 @@ impl AgentRuntime {
             lsp_servers: Arc::new(self.config.lsp_servers()),
             allow_external: false,
             network: self.network,
-            // 文档 15 阶段 M：config.tool_output.max_bytes 驱动截断阈值
+            // 文档 15 阶段 M/S：config.tool_output 驱动截断阈值与行数上限
             output_limit: self.config.tool_output_max_chars().unwrap_or(50_000),
+            output_line_limit: self.config.tool_output_max_lines(),
+            worktree_dir: self.config.worktree_directory(),
+            snapshots_enabled: self.config.snapshots_enabled(),
         }
     }
 
@@ -185,11 +188,13 @@ impl AgentRuntime {
             .agent()
             .cloned()
             .unwrap_or_else(|| AgentInfo::default_for(&self.agent_id));
-        jita_agent::prompt::system_prompt_with_extra(
+        jita_agent::prompt::system_prompt_with_env(
             &agent,
             project,
             &self.descriptors(),
             &self.extra_instructions,
+            self.config.username.as_deref(),
+            self.config.timezone.as_deref(),
         )
     }
 

@@ -165,32 +165,40 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - config 的声明式字段保留解析。这里**如实区分**（对照 opencode v2.3.0 源码核查，避免
   用「需外部服务/架构不同」一句话把能本地做的也搪塞过去）：
   - 已真实接线（逐项说清是 config 字段驱动、还是能力由别的机制落地）：
-    `tool_output` 由 `config.tool_output.max_bytes` 字段驱动（阶段 M：截断阈值、完整输出
-    落盘并返回 `output_path`）；`compaction` 由 config 字段驱动（阶段 I）。
+    `tool_output.max_bytes` 字段驱动截断阈值、完整输出落盘并返回 `output_path`（阶段 M）；
+    `compaction` 由 config 字段驱动（阶段 I）。阶段 S 第一批又接线 4 项（见第 6 节）：
+    `username`/`timezone` 注入 `# Environment` 段、`tool_output.max_lines` 按行截断、
+    `worktree.directory`（`~/` 展开）覆盖 worktree 工具目录、`config.snapshots` 开关字段
+    装配进 `ToolContext`（**仅字段与 helper，尚无 snapshot_* 工具消费**，不虚称已生效）。
     `worktree` / `share` / `mcp` 三者的**能力**分别由 `worktree_create/list/remove` 工具
-    （阶段 L，纯本地 `git worktree`）、`jita agent share` CLI（阶段 M）、`mcp.rs` stdio 客户端
-    + 独立 `mcp.json` 配置（阶段 E）落地，但 `[worktree]` / `[share]` / `[mcp]` 这几个
-    `config.toml` 声明式字段本身**仍零消费**（阶段 S 待接线，不谎称字段已生效）。
-    `worktree.directory` / `mcp.timeout+servers` 合并 / `tool_output.max_lines` 同属待接。
+    （阶段 L）、`jita agent share` CLI（阶段 M）、`mcp.rs` stdio 客户端 + 独立 `mcp.json`
+    （阶段 E）落地；`[share]` / `[mcp]` 两个 `config.toml` 字段本身**仍零消费**
+    （阶段 S 待接）。`mcp.timeout+servers` 合并同属待接。
   - **纯本地可做、尚未接线的**（诚实记为待补，不是「不能做」）：`media`（图片尺寸/base64
     归一化）、`watcher.ignore`（FS 监听）、`experimental` 的多数本地 flag、`policies` 8 个
-    action 的本地判定（阶段 S 待接）。`snapshots` 需单独说清：底层 `crates/core/checkpoint.rs`
-    **已有** git tree 内容寻址 `snapshot()/restore()/verify()` 并在 M1 failover 真实接线
-    （`gdk.rs` checkpoints），缺的是 `config.snapshots` 开关、`files/diff` 结构化接口、
-    agent 工具与 `revert` 上层接线——不是「完全没有快照能力」。这些与「日志即真相」
-    架构不冲突，列入后续阶段，**不谎称已接线**。
+    action 的本地判定、`mcp.timeout+servers` 合并、`[share]` 字段消费（阶段 S 待接）。
+    `snapshots` 需单独说清：底层 `crates/core/checkpoint.rs` **已有** git tree 内容寻址
+    `snapshot()/restore()/verify()` 并在 M1 failover 真实接线（`gdk.rs` checkpoints）；
+    阶段 S 第一批只装配了 `config.snapshots` 开关字段（无工具消费），仍缺 `files/diff`
+    结构化接口、`snapshot_files` / `snapshot_diff` agent 工具与 `revert` 上层接线——
+    不是「完全没有快照能力」，也不是「开关已生效」。这些与「日志即真相」架构不冲突，
+    列入后续阶段，**不谎称已接线**。
   - 确实需要外部服务/凭据的：`plugins`（npm/Node 生态）、`warming`（真实 LLM keep-alive）、
     `websearch`（搜索后端）、远程 MCP HTTP/OAuth、references 的 git clone（需网络+凭据）。
     **instruction/skill 的 URL 源不在 C 类**：`config.rs` 已用 `fetch_text`（ureq 5s 超时）
     拉取并缓存到 `.jita/cache/skills/`，离线明确跳过——属已实现的本地拉取。
-- `compaction.buffer` 语义差异（如实标注）：opencode 是「窗口留白百分比 1%–99% +
-  `keep.tokens`」，jita 阶段 I 把它当「摘要字符预算 `max_summary_chars`」（`session.rs`），
-  含义与 opencode 不一致，阶段 S 拟改为百分比语义并兼容旧字符预算，避免破坏脚本零回归。
+- `compaction.buffer` 语义差异（如实标注，已用 v2.3.0 webfetch 原文二次核对）：opencode
+  是 `Percent("1%"–"99%")` **或** `NonNegativeInt` token 数，含义是「压缩前在窗口下方留出的
+  余量」；触发阈值公式 `ceiling = window − round(window × pct / 100)`（token 单位，非字符/
+  字节），`buildPrompt` 与 buffer 无关，`keep` 是嵌套 `{ tokens?: number }`。jita 阶段 I
+  把它当「摘要字符预算 `max_summary_chars`」（`session.rs`），单位与含义都不一致。阶段 S
+  拟新增独立 `buffer_percent` 字段换算、保留旧 `buffer` 字符预算语义以兼容脚本零回归
+  （`agent_compaction.rs` 5 项端到端均未设置 `buffer`），不改 `provider.rs` 推理边界函数体。
 - 自动压缩是 **opt-in**（`auto` 默认 false，可 `JITA_COMPACT_AUTO=1` 或 config 开启）：
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–R）
+## 6. 实现状态与证据（阶段 A–R + 阶段 S 第一批暂停检查点）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -222,7 +230,54 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 命令系统细则（阶段 Q，B4/B9） | `cargo test -p jita-agent command::tests`（8 项，含双目录发现、config.shell+combineOutput、`$N` 吞并等）+ `config::tests::reference_sources_expand_home_and_respect_hidden`（1 项：`~`/`$HOME` 展开、hidden 不进补全、description catalog）、`cargo test -p jita --test agent_command`（2 项端到端：命令级 agent=plan 覆盖拦下 write / model 覆盖进 provider 请求且 build 对照放行 / `jita agent config` 的 `command_overrides`/`reference_catalog` 可见）；真窗口截图 `docs/story-shots/35`（GUI 输入 `/deploy` 后状态栏 Build→Plan） |
 | 验收可靠性（阶段 Q） | `RemoteState::execute` 单次 `write_all` 原子写 + `entries()` 跳过被 SIGKILL 打断的残缺帧（文档 02 容错）；`jita-core side_effect::tests::remote_log_skips_torn_frames_from_killed_writers`（1 项）；修复 M3 failover 全量并行偶发 `EOF while parsing`，连跑 2 次 `cargo test --workspace` 稳定全绿（当时 239/0，阶段 R 后 243/0） |
 | agent frontmatter v2 解析细则（阶段 R，B5） | `cargo test -p jita-agent definition::tests`（8 项，含 `frontmatter_sanitize_retries_unquoted_colon_and_tag` / `parse_rules_expands_home_only_for_path_actions`）、`cargo test -p jita --test agent_frontmatter`（2 项端到端：`jita agent show` 恢复含冒号/tag 的 description、`~` 规则资源展开而 bash 不改写）；真窗口截图 `docs/story-shots/36` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **243 passed / 0 failed**（`verify-milestones.sh all` exit=0，291 ok） |
+| 阶段 S 第一批（config 声明式字段接线，暂停检查点） | `cargo test -p jita-agent`（`config` / `prompt` / `tools` 各新增 1 项，共 3 项）；`cargo test --workspace` 全绿（数字见末行）；`verify-milestones.sh all` exit=0（291 ok / 0 FAILED）；M0 小模型真实通过；wasm release 1.7M；无头构建 0 个 iced/wgpu；GUI 二进制通过。本批无 GUI 变更，不虚标真窗口截图 |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛 + 阶段 S 第一批） | `cargo test --workspace` **246 passed / 0 failed**（`verify-milestones.sh all` exit=0，291 ok） |
+
+### 阶段 S 第一批（暂停检查点，非完整阶段）
+
+> 用户要求暂停去配置 Cloudflare，本批只做「不依赖 opencode 语义二次核对、零回归风险最低」
+> 的 4 项 config 声明式字段接线，收成一个检查点提交；**不是完整阶段 S**，不虚称已完工。
+> 工作副本保持干净、仓库全绿，等用户回来再评估剩余项。
+
+**已接线 4 项**（全部 serde default + 新字段默认关闭，不碰 gdk 权限闸门 / provider 推理边界 /
+session_log append 三处红线）：
+
+| 功能 | 代码落点 | 可见证据 |
+| --- | --- | --- |
+| `username` / `timezone` 注入 `# Environment` | `prompt.rs::environment_with` / `system_prompt_with_env`，`agent_runtime.rs` 传 config 值；旧 `environment()` / `system_prompt_with_extra()` 委托、零回归 | `cargo test -p jita-agent prompt::tests::environment_with_injects_username_timezone_and_keeps_legacy_clean` |
+| `tool_output.max_lines` 按行截断 | `config.rs::tool_output_max_lines` → `ToolContext.output_line_limit` → `Registry::execute` | `cargo test -p jita-agent tools::tests::output_line_limit_truncates_by_lines_and_default_is_unchanged` |
+| `worktree.directory`（`~/` 展开） | `config.rs::worktree_directory` → `actions.rs::worktrees_dir` | `config::tests::stage_s_declared_fields_parse_and_default_to_disabled` |
+| `config.snapshots` 开关字段 | `config.rs::snapshots_enabled` → `ToolContext.snapshots_enabled`（默认 true） | 同上 `config::tests` |
+
+**诚实边界（不虚标）**：
+- `tool_output.max_lines` 实现是「先按行裁、再按字符裁」**两遍近似**；v2.3.0
+  `core/tool-output.ts::truncate` 是「一次取 `min(行边界, 字节边界)`」，默认 2000 行 / 50 KiB。
+  本批未按一次取 min 对齐，代码注释已如实标注，留到阶段 S 完整收尾。
+- `config.snapshots` 只装配了字段与 helper，**尚无 `snapshot_*` 工具消费**，不等于开关已生效。
+- `jita agent config` 的可见输出尚未扩展本批 4 项；本批无 GUI 变更，真窗口冒烟与 CLI 可见
+  输出随完整阶段 S 补齐（不虚标已有截图）。
+
+**只读子代理的 v2.3.0 精确语义核对结论**（webfetch 原文，留档供阶段 S 后续实施，本批不改代码）：
+- `compaction.buffer` = `Percent("1%"–"99%")` **或** `NonNegativeInt` token 数；触发阈值
+  `ceiling = window − round(window × pct / 100)`（token 单位，非字符/字节），`buildPrompt` 与
+  buffer 无关，`keep` 是嵌套 `{ tokens?: number }`。jita 阶段 I 当字符预算，单位与含义都不一致；
+  后续拟新增独立 `buffer_percent` 字段、保留旧 `buffer` 语义以兼容 `agent_compaction.rs` 5 项零回归。
+- `policies` 8 action（`provider.use`/`tool.use`/`integration.connect`/`integration.use`/
+  `mcp.use`/`skill.use`/`plugin.use`/`websearch.use`）：**默认 allow**（无匹配即放行）、`findLast`
+  last-match、legacy `integration.use` 用 `:` 剥前缀而账号用 `#`、Linux 大小写敏感；
+  `tool.use` 的 resource 是 `${event.action}:${resource}` 拼接串。
+- `normalizeImages` 省略提示精确为 `[N image(s) omitted: could not be decoded.]` /
+  `[... could not be resized below the image size limit.]`，按 reason 分组聚合成单条 text；
+  `max_base64_bytes` 是 **base64 文本字节数**，`ResizerUnavailableError` 不省略图片。
+- `snapshot.files(from,to)` 返回 **`RelativePath[]` 字串数组**（不是 `{path,oid,size}` 对象）；
+  `diff` 对象键是 `file`/`patch`/`additions`/`deletions`/`status`（3 值）；`capture()` 返回单个 ID
+  或 `undefined`；`restore` 入参是 `Map<path, snapshotID>`。按对象结构接线会整体错位。
+
+**阶段 S 剩余待评估项**（纯本地、不依赖外部凭据）：`policies` 本地判定 + `jita agent policy check`、
+`media.image` 归一化、snapshot `files/diff` + `snapshot_files`/`snapshot_diff` 工具 + `revert`、
+`compaction.buffer` 百分比语义、`tool_output` 一次取 min 对齐、`mcp.timeout+servers` 合并、
+`[share]` 字段消费、`jita agent config` 可见输出扩展、真窗口冒烟。MCP stdio 运行时「不 spawn
+进程」的缺口属独立子项（需给阻塞 `read_line` 加超时 + 进程池），不混入 config 接线主提交。
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 

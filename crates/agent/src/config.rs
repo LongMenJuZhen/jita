@@ -466,14 +466,37 @@ impl AgentConfig {
     }
 
     /// 文档 15 阶段 M：config.tool_output 的 `max_bytes` → 工具输出字符上限
-    /// （对齐 opencode `core/config/plugin/tool-output.ts`）。`max_lines` 保留解析、
-    /// 按行截断尚未接线（如实说明）；None = 用 ToolContext 默认 50_000。
+    /// （对齐 opencode `core/config/plugin/tool-output.ts`）。None = 默认 50_000。
     pub fn tool_output_max_chars(&self) -> Option<usize> {
         let v = self.tool_output.as_ref()?;
         v.get("max_bytes")
             .and_then(|x| x.as_u64())
             .map(|x| x as usize)
             .filter(|x| *x > 0)
+    }
+
+    /// 文档 15 阶段 S：config.tool_output 的 `max_lines` → 工具输出行数上限
+    /// （对齐 opencode `core/tool-output.ts` 的 MAX_LINES）。None = 不按行截断。
+    pub fn tool_output_max_lines(&self) -> Option<usize> {
+        let v = self.tool_output.as_ref()?;
+        v.get("max_lines")
+            .and_then(|x| x.as_u64())
+            .map(|x| x as usize)
+            .filter(|x| *x > 0)
+    }
+
+    /// 文档 15 阶段 S：config.worktree 的 `directory`（`~/` 展开）。
+    /// 越出 workspace 的路径不在这里拒绝（工具层仍走 safe_path / external_directory）。
+    pub fn worktree_directory(&self) -> Option<PathBuf> {
+        let v = self.worktree.as_ref()?;
+        let raw = v.get("directory").and_then(|x| x.as_str())?;
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        Some(PathBuf::from(crate::permission::expand_home(raw, &home)))
+    }
+
+    /// 文档 15 阶段 S：config.snapshots 开关（None = 默认启用，供 snapshot_* 工具用）。
+    pub fn snapshots_enabled(&self) -> bool {
+        self.snapshots.unwrap_or(true)
     }
 
     /// 文档 15 阶段 I：config.compaction 的运行时自动压缩设置
@@ -700,5 +723,40 @@ command = ["foo", "$FILE"]
         let rf = specs.iter().find(|s| s.name == "rustfmt").unwrap();
         assert_eq!(rf.command[0], "myfmt");
         assert_eq!(specs.iter().filter(|s| s.name == "rustfmt").count(), 1);
+    }
+
+#[test]
+    fn stage_s_declared_fields_parse_and_default_to_disabled() {
+        // serde default：不写声明式字段时 helper 全部「关闭」，保证旧配置零回归
+        let empty: AgentConfig = toml::from_str("").unwrap();
+        assert_eq!(empty.tool_output_max_lines(), None);
+        assert_eq!(empty.worktree_directory(), None);
+        assert!(empty.snapshots_enabled(), "snapshots 默认启用（v2.3.0 State initial: true）");
+        assert_eq!(empty.username, None);
+        assert_eq!(empty.timezone, None);
+
+        let cfg: AgentConfig = toml::from_str(
+            r#"
+username = "lmz"
+timezone = "Asia/Shanghai"
+snapshots = false
+
+[tool_output]
+max_bytes = 4096
+max_lines = 40
+
+[worktree]
+directory = "~/worktrees"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.tool_output_max_chars(), Some(4096));
+        assert_eq!(cfg.tool_output_max_lines(), Some(40));
+        assert_eq!(cfg.username.as_deref(), Some("lmz"));
+        assert_eq!(cfg.timezone.as_deref(), Some("Asia/Shanghai"));
+        assert!(!cfg.snapshots_enabled());
+        let wd = cfg.worktree_directory().unwrap();
+        assert!(wd.to_string_lossy().ends_with("worktrees"), "{wd:?}");
+        assert!(!wd.to_string_lossy().contains('~'), "~/ 应展开为绝对路径：{wd:?}");
     }
 }
