@@ -6,7 +6,7 @@
 //! - 同时兼容 v1 字段（prompt/tools/permission/disable/maxSteps/temperature/…）
 //!   与 v2 字段（system/permissions/disabled/steps/request/…）
 
-use crate::permission::{PermissionEffect, PermissionRule, Ruleset, default_rules};
+use crate::permission::{PermissionEffect, PermissionRule, Ruleset, default_rules, expand_home, is_path_action};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -193,14 +193,58 @@ pub fn builtins() -> Vec<AgentInfo> {
 
 // ---------------------------------------------------------------- frontmatter
 
+/// 文档 15 阶段 R：frontmatter 容错（对齐 opencode `config/markdown.ts` 的
+/// `sanitize`）。其他 agent 允许 frontmatter 值里出现未加引号的冒号或前置 tag
+/// （`[Tag] text`）；把这些值改写成 YAML block scalar `|-` 再重试，避免
+/// 一条非法值导致整个 frontmatter 被丢弃。仅对「键: 值」行且值确实有问题时改写。
+pub fn sanitize_frontmatter(yaml: &str) -> String {
+    yaml.split('\n')
+        .map(|line| {
+            let trimmed = line.trim_start();
+            // 注释 / 空行 / 已缩进（block scalar 内容或嵌套）保持原样
+            if trimmed.starts_with('#') || trimmed.is_empty() || line.starts_with(char::is_whitespace) && line.len() != trimmed.len() {
+                return line.to_owned();
+            }
+            let Some(colon) = line.find(':') else { return line.to_owned() };
+            let key = &line[..colon];
+            // key 必须是 [a-zA-Z_][a-zA-Z0-9_]*（允许尾部空格）
+            let k = key.trim_end();
+            if k.is_empty() || !k.chars().next().unwrap().is_ascii_alphabetic() && !k.starts_with('_') {
+                return line.to_owned();
+            }
+            if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return line.to_owned();
+            }
+            let value = line[colon + 1..].trim();
+            if value.is_empty() || value == ">" || value == "|"
+                || value.starts_with('"') || value.starts_with('\'')
+            {
+                return line.to_owned();
+            }
+            // 前置 tag：`[Tag] text` / `{...} text`（闭合括号后还有非空白）
+            let tagged = (value.starts_with('[') && value.contains("] "))
+                || (value.starts_with('{') && value.contains("} "));
+            if !value.contains(':') && !tagged {
+                return line.to_owned();
+            }
+            vec![format!("{k}: |-"), format!("  {value}")].join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 拆 YAML frontmatter 与正文；没有 frontmatter 时正文即全部内容。
+/// 文档 15 阶段 R：YAML 解析失败时用 `sanitize_frontmatter` 容错重试（对齐
+/// opencode `ConfigMarkdown.parse` 的 try/catch 回退）。
 pub fn split_frontmatter(content: &str) -> (serde_yaml::Value, String) {
     let normalized = content.replace("\r\n", "\n");
     if let Some(rest) = normalized.strip_prefix("---\n") {
         if let Some(end) = rest.find("\n---") {
             let yaml = &rest[..end];
             let body = rest[end + 4..].trim_start_matches('\n');
-            let value = serde_yaml::from_str(yaml).unwrap_or(serde_yaml::Value::Null);
+            let value = serde_yaml::from_str(yaml)
+                .or_else(|_| serde_yaml::from_str(&sanitize_frontmatter(yaml)))
+                .unwrap_or(serde_yaml::Value::Null);
             return (value, body.trim().to_owned());
         }
     }
@@ -241,6 +285,17 @@ fn y_usize(v: &serde_yaml::Value, key: &str) -> Option<usize> {
 /// 与 v2 `permissions: [{action,resource,effect}]` 都转成规则集。
 fn parse_rules(v: &serde_yaml::Value) -> Ruleset {
     let mut out = Vec::new();
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    // 文档 15 阶段 R：对齐 opencode `config/plugin/agent.ts` 的 expandPermissions——
+    // 只对 pathActions（external_directory/read/edit）的规则资源展开 ~/$HOME；
+    // bash 资源是原始 shell 文本，不改写。
+    let expand = |action: &str, resource: String| -> String {
+        if is_path_action(action) {
+            expand_home(&resource, &home)
+        } else {
+            resource
+        }
+    };
     if let Some(serde_yaml::Value::Sequence(items)) = v.get("permissions") {
         for item in items {
             let action = y_str(item, "action").unwrap_or_else(|| "*".into());
@@ -250,7 +305,7 @@ fn parse_rules(v: &serde_yaml::Value) -> Ruleset {
                 Some("deny") => PermissionEffect::Deny,
                 _ => PermissionEffect::Ask,
             };
-            out.push(PermissionRule::new(action, resource, effect));
+            out.push(PermissionRule::new(&action, expand(&action, resource), effect));
         }
     }
     if let Some(serde_yaml::Value::Mapping(map)) = v.get("permission") {
@@ -614,6 +669,46 @@ mod tests {
             PermissionEffect::Ask
         );
         assert_eq!(reg.selectable().len(), 2, "可选主 agent：build / plan");
+    }
+
+    #[test]
+    fn frontmatter_sanitize_retries_unquoted_colon_and_tag() {
+        // 值里未加引号的冒号（gray-matter 场景）不应让整个 frontmatter 被丢弃
+        let md = "---\ndescription: Fix: the login bug\nmode: subagent\n---\nA body prompt";
+        let (fm, body) = split_frontmatter(md);
+        assert_eq!(
+            fm.get("description").and_then(|v| v.as_str()),
+            Some("Fix: the login bug"),
+            "sanitize 应把含冒号的值恢复为字符串：{fm:?}"
+        );
+        assert_eq!(fm.get("mode").and_then(|v| v.as_str()), Some("subagent"));
+        assert_eq!(body, "A body prompt");
+        // 前置 tag
+        let md2 = "---\ndescription: [Beta] review diff\n---\nBody";
+        let (fm2, _) = split_frontmatter(md2);
+        assert_eq!(
+            fm2.get("description").and_then(|v| v.as_str()),
+            Some("[Beta] review diff"),
+            "前置 tag 应容错：{fm2:?}"
+        );
+        let info = load_markdown("x", md, false).unwrap().unwrap();
+        assert_eq!(info.description, "Fix: the login bug");
+    }
+
+    #[test]
+    fn parse_rules_expands_home_only_for_path_actions() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        // 含 pathActions 的 v2 permissions（YAML 序列）
+        let content = "---\npermissions:\n  - action: read\n    resource: ~/secret\n    effect: deny\n  - action: bash\n    resource: $HOME/private/**\n    effect: deny\n---\nBody";
+        let info = load_markdown("x", content, false).unwrap().unwrap();
+        let read = info.permissions.iter()
+            .find(|r| r.action == "read" && r.effect == PermissionEffect::Deny).unwrap();
+        assert_eq!(read.resource, home.join("secret").display().to_string(),
+            "path 动作规则资源应展开 ~/{home:?}：{:?}", info.permissions);
+        let bash = info.permissions.iter()
+            .find(|r| r.action == "bash").unwrap();
+        assert_eq!(bash.resource, "$HOME/private/**",
+            "非 path 动作（bash）不应改写 shell 文本：{:?}", info.permissions);
     }
 
     #[test]

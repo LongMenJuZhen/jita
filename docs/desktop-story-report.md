@@ -238,3 +238,17 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 > 说明：阶段 Q 补齐 B4 命令系统细则（命令级 agent/model 覆盖、config.shell、combineOutput、双目录发现）与 B9 的 config.references `~` 展开/hidden/description。脚本模式不把 `JITA_PROVIDER_PROMPT` 写进 `*.hlog`（既有 GDK 行为），故命令渲染的 shell 输出由库层单测 + CLI 端到端验证，真窗口证据聚焦 agent 覆盖切换（Build→Plan）。命令 subagent 分支创建真实子会话、`!shell` 并发 2、`joinLegacyVariant`、gray-matter 容错等因 jita 架构不同属有意保留（详见 docs/15 第 6 节）。
 
 > 验收可靠性补充：全量并行时 `m3_failover_never_duplicates_push_or_message`（24 个子进程随机 SIGKILL）偶发 `EOF while parsing an object`——根因是 `RemoteState::execute` 用 `writeln!`（`write_fmt` 多次 write）被 kill 时留下半行 JSON，而 `counts`/`already_done` 逐行 `from_str?` 遇残缺帧即报错。已改为单次 `write_all` 写完整行（O_APPEND 单次写原子）+ 解析时跳过损坏行（对齐 `SessionLog` 残缺帧容错），加 `remote_log_skips_torn_frames_from_killed_writers` 单测；修复后全量连跑 2 次 239/0 稳定。这是文档 02「无论 kill -9 落在哪一步都不重复 push」的真实健壮性修复，不只是测试问题。
+
+## agent 阶段 R 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-R-gui/home`，会话目录 `/tmp/jita-R-gui/sessions`：`$HOME/.config/jita/agent/reviewer.md` 自定义 agent，frontmatter `description: Fix: the login bug` 含未加引号冒号）。截图见 `docs/story-shots/36`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| R1 frontmatter sanitize 容错 | `launch_app`（带该 sessions 目录）→ `focus_window` → `ctrl+shift+a` 打开 agent 浮层 → `screenshot` | 「选择 agent」浮层显示「共 3 个可选 agent」，第 3 个 `reviewer` 的 description 完整显示 **`Fix: the login bug`**——证明含未加引号冒号的 frontmatter 值经 sanitize（block scalar 重试）恢复、未被整段丢弃，在真实桌面可见；`jita agent show reviewer` 另见 description/steps/mode 完整 | `36-frontmatter-sanitize.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent definition::tests`（8 项，含 `frontmatter_sanitize_retries_unquoted_colon_and_tag` 未加引号冒号 + 前置 `[Beta]` tag 容错、`parse_rules_expands_home_only_for_path_actions` pathActions 规则 `~`/`$HOME` 展开而 bash 文本不改写）、`cargo test -p jita --test agent_frontmatter`（2 项端到端：`jita agent show` 恢复含冒号/tag 的 description、`~/` 规则资源展开而 bash 不改写）、`cargo test -p jita-agent command::tests`（8 项，确认 split_frontmatter 改动对合法 YAML 零回归）、`cargo test --workspace` 243/0、`verify-milestones.sh all` exit=0（291 ok）、M0 小模型真实通过（非跳过）、wasm release 1.7M、无头构建无 iced/wgpu。
+
+> 说明：阶段 R 对照 v2.3.0 `config/markdown.ts`（gray-matter sanitize 回退）与 `config/plugin/agent.ts`（expandPermissions 只对 pathActions 展开 home）补齐 B5 两个纯本地解析细则。`joinLegacyVariant`（v1 model+variant 合成 `model#variant`）、`nativeKeys` v1/v2 自动判定、decode 失败告警跳过等因 jita 采用「v1/v2 混合兼容解析 + 未知字段归 options」的更宽松设计，属有意保留的语义差异（详见 docs/15 第 5/6 节），不谎称逐字对齐。
+
+> 附：本阶段收尾用两个只读核对子代理并行复核 `docs/15` 对照表诚实性，据其发现修正以下确凿的过时/误导表述（均随阶段 R 提交）：对照表 `Policy{hidden,direct}` 与 v2.3.0 tag 不符（该 tag `schema/tool.ts` 无 hidden 字段，改为「direct 分流 + snapshot(permissions)」）；`MCP` 行补「stdio 客户端已实现并测试，运行时工具链仅消费 `mcp.json` 静态声明、不 spawn 进程」；第 5 节把 `worktree`/`share`/`mcp` 三个 config.toml 字段「已接线」改为「能力由工具/CLI/mcp.json 落地、字段本身零消费（阶段 S 待接）」；`snapshots` 改为「底层 Checkpointer 已实现 capture/restore、缺上层 files/diff/revert」；`instruction/skill URL 源`从「需外部服务」移除（已 fetch_text 拉取+缓存）；补注 `compaction.buffer` 语义错位（jita 字符预算 vs opencode 百分比，阶段 S 拟修）；澄清 `opencode.config.*` 是 plugin id 非 config 字段；第 6 节证据表历史快照数字统一为定性描述，唯一权威数字保留末行全量回归 243/0。
