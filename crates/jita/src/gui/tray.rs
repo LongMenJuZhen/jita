@@ -28,8 +28,17 @@ mod linux {
             "Jita".into()
         }
 
+        fn icon_name(&self) -> String {
+            // 主题里没有同名图标时 KDE 会回退到 icon_pixmap
+            "jita".into()
+        }
+
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            vec![tray_icon()]
+            // 多尺寸：KDE 托盘会按面板大小挑最合适的一档
+            [16, 22, 32, 48]
+                .into_iter()
+                .map(tray_icon)
+                .collect()
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
@@ -64,9 +73,8 @@ mod linux {
         Tray { tx }.spawn().ok()
     }
 
-    /// 22×22 圆点图标（ARGB32，network byte order）。
-    fn tray_icon() -> ksni::Icon {
-        let size = 22i32;
+    /// 圆点图标（ARGB32，network byte order）。
+    fn tray_icon(size: i32) -> ksni::Icon {
         let mut data = vec![0u8; (size * size * 4) as usize];
         let c = (size as f32 - 1.0) / 2.0;
         for y in 0..size {
