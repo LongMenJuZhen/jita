@@ -299,3 +299,17 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 > 现在统一走 `state.rs::key_label()` 按平台生成。点击左侧会话轨道返回也已在 `SelectSession` 里接线
 > （当前隔离会话目录为空，轨道无会话可点，未单独截图）。
 
+## 快捷键管理验收（2026-11-21）
+
+用户反馈「既然做了快捷键，那就做好快捷键管理」后补齐：单一来源 `gui/keys.rs`、平台标签、
+`shortcuts.toml` 覆盖、冲突/解析错误提示、设置页可视化列表。
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| 配置覆盖生效 | 隔离 `shortcuts.toml` 写 `multi_node = "ctrl+alt+m"` → 重启 → 按 `Ctrl+Alt+M` | 设置页被打开（原默认 `Ctrl+Shift+M` 不再触发）；状态带显示 **`多机 Ctrl+Alt+M`** | `42-shortcuts-manager.png` |
+| 设置页可视化 | 滚到「快捷键」分区 | 显示配置文件路径、页面/会话/布局/输入/通用分组、全部键位；`multi_node` 行标 **「已覆盖」**；Linux 标签全部为 `Ctrl+*`，无 `⌘` | `42` |
+| 库层测试 | `cargo test -p jita --features gui --lib keys::` | 4 项：平台标签、修饰键/大小写匹配、覆盖 + 冲突检测、坏配置保留默认并报错 | 命令输出 |
+
+> 说明：本轮之后 `state.rs` 的所有按键判断都改为 `state.keys.matches(id, ...)`，
+> 界面文案改为 `state.keys.label(id)`；`char_is` 与硬编码 `cmd && shift && ...` 已删除。
+

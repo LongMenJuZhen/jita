@@ -89,6 +89,24 @@ kill 掉子进程，时间线出现「已停止」，状态变「最近」。之
 
 所有高频动作都能不用鼠标完成——这也是真窗口验收用键鼠注入而不是脆弱坐标点击的前提。
 
+### 快捷键管理（2026-11-21）
+
+- **单一来源**：`crates/jita/src/gui/keys.rs::SHORTCUTS`（`id` / 默认 `spec` / 说明 / 分组）。
+  绑定匹配与界面标签都从这里读，不再散落硬编码。`cmd` 表示平台主修饰键
+  （macOS ⌘ / 其它 Ctrl）。
+- **用户覆盖**：`~/.config/jita/shortcuts.toml`（与 `provider.toml` 同目录；
+  `JITA_SHORTCUTS_CONFIG` 可直接指定文件）：
+  ```toml
+  [shortcuts]
+  multi_node = "ctrl+alt+m"
+  new_session = "ctrl+alt+n"
+  ```
+  未写的 `id` 用默认；改完重启生效。
+- **冲突检测**：两个 `id` 绑定到同一按键时，设置页「快捷键」分区红色提示，不静默覆盖。
+- **解析失败**：配置写错时保留默认绑定，并在设置页显示错误原文（不静默重置）。
+- **可查看**：设置页「快捷键」分区按分组列出全部键位，覆盖项标「已覆盖」；
+  标签按平台生成（Windows/Linux `Ctrl+*`，macOS `⌘`）。
+
 ## 5. 视觉语言
 
 沿用 `docs/ui/mockups/tokens.css` 的数值，翻译成 `gui::theme` 模块，组件样式只从它取值，不散落魔法数：

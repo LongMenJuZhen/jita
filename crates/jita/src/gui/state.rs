@@ -10,6 +10,7 @@ use jita_protocol::ProviderSettings;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::gui::keys::KeyMap;
 use crate::gui::node::{NodeHandle, TimelineRow};
 use crate::link::SessionSummary;
 use crate::node::default_sessions_dir;
@@ -23,23 +24,6 @@ pub enum Overlay {
 
 /// 主区域页面：会话 / 设置。设置类内容常驻主区域，不再用独立浮层
 /// （用户反馈：配置不该放顶层窗口）。
-/// 平台相关的快捷键标签：macOS 用 `⌘` / `⇧`，其它平台用 `Ctrl` / `Shift`。
-/// 绑定本身用 iced 的 `Modifiers::COMMAND`（Linux = Ctrl），文案必须跟平台一致，
-/// 不能硬编码 Mac 符号（用户反馈「怎么默认 mac 快捷键」）。
-pub(crate) fn key_label(spec: &str) -> String {
-    let mac = cfg!(target_os = "macos");
-    let parts: Vec<String> = spec
-        .split('+')
-        .map(|k| match k {
-            "cmd" | "ctrl" => if mac { "⌘".into() } else { "Ctrl".into() },
-            "shift" => if mac { "⇧".into() } else { "Shift".into() },
-            "alt" => if mac { "⌥".into() } else { "Alt".into() },
-            other => other.to_uppercase(),
-        })
-        .collect();
-    parts.join(if mac { "" } else { "+" })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MainView {
     Sessions,
@@ -130,6 +114,8 @@ pub struct State {
     pub overlay: Overlay,
     /// 主区域当前页面（会话 / 设置）
     pub view: MainView,
+    /// 快捷键映射（默认 + `shortcuts.toml` 覆盖；启动时加载一次）
+    pub keys: KeyMap,
     pub settings: SettingsState,
     pub new_title: String,
     pub new_workspace: String,
@@ -195,6 +181,7 @@ impl State {
             draft: String::new(),
             overlay: Overlay::None,
             view: MainView::Sessions,
+            keys: KeyMap::load(),
             settings,
             new_title: String::new(),
             new_workspace: String::new(),
@@ -755,18 +742,15 @@ fn disconnect_task() -> Task<Message> {
 
 fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
     let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-        key,
-        modifiers,
-        ..
+        key, modifiers, ..
     }) = event
     else {
         return Task::none();
     };
-    let cmd = modifiers.contains(keyboard::Modifiers::COMMAND);
-    let shift = modifiers.contains(keyboard::Modifiers::SHIFT);
+    let keys = &state.keys;
 
-    // Esc 关闭浮层（优先级最高）
-    if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+    // Esc（可配置 id: close）
+    if keys.matches("close", &key, modifiers) {
         if state.overlay != Overlay::None {
             state.overlay = Overlay::None;
         } else if state.view == MainView::Settings {
@@ -776,10 +760,8 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
         }
         return Task::none();
     }
-    // 文档 15 阶段 F：Tab 优先补全 @ 提及，否则循环切换主 agent
-    if matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))
-        && state.overlay == Overlay::None
-    {
+    // Tab（可配置 id: complete）：补全 @ 提及，否则循环切换主 agent
+    if keys.matches("complete", &key, modifiers) && state.overlay == Overlay::None {
         if let Some(m) = state.mentions.first().cloned() {
             return update(state, Message::PickMention(m));
         }
@@ -799,7 +781,7 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
         }
         return Task::none();
     }
-    if cmd && shift && char_is(&key, 'k') {
+    if keys.matches("settings", &key, modifiers) {
         state.view = if state.view == MainView::Settings {
             MainView::Sessions
         } else {
@@ -807,28 +789,28 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
         };
         return Task::none();
     }
-    if cmd && shift && char_is(&key, 'm') {
+    if keys.matches("multi_node", &key, modifiers) {
         return update(state, Message::OpenMultiNode);
     }
-    if cmd && shift && char_is(&key, 'a') {
+    if keys.matches("agent_select", &key, modifiers) {
         return update(state, Message::OpenAgentSelect);
     }
-    if cmd && char_is(&key, 'n') {
+    if keys.matches("new_session", &key, modifiers) {
         return update(state, Message::OpenNewSession);
     }
-    if cmd && char_is(&key, '.') {
+    if keys.matches("stop", &key, modifiers) {
         return update(state, Message::StopTurn);
     }
-    if cmd && char_is(&key, '\\') {
+    if keys.matches("inspector", &key, modifiers) {
         return update(state, Message::ToggleInspector);
     }
     // 文本输入焦点在浮层 / composer 时，字符键不应触发 A / R / 数字切换
     let typing = state.overlay != Overlay::None || !state.draft.is_empty();
     if !typing {
-        if char_is(&key, 'a') {
+        if keys.matches("approve", &key, modifiers) {
             return update(state, Message::Approve);
         }
-        if char_is(&key, 'r') {
+        if keys.matches("reject", &key, modifiers) {
             return update(state, Message::Reject);
         }
         if let Some(n) = digit(&key) {
@@ -838,13 +820,6 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
         }
     }
     Task::none()
-}
-
-fn char_is(key: &keyboard::Key, c: char) -> bool {
-    match key {
-        keyboard::Key::Character(s) => s.eq_ignore_ascii_case(&c.to_string()),
-        _ => false,
-    }
 }
 
 fn digit(key: &keyboard::Key) -> Option<usize> {
@@ -962,7 +937,7 @@ fn submit(state: &mut State) -> Task<Message> {
         task = expanded;
     }
     if state.selected.is_none() {
-        state.notice = Some(format!("先按 {} 新建一个会话", key_label("cmd+n")));
+        state.notice = Some(format!("先按 {} 新建一个会话", state.keys.label("new_session")));
         return Task::none();
     }
     let session = state.selected.clone().unwrap();

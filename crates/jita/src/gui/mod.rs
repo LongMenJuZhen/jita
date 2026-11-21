@@ -2,6 +2,7 @@
 //! 设计见 `docs/14-frontend.md`；数据与文件 IO 复用 `jita-core`。
 
 pub mod app;
+pub mod keys;
 pub mod node;
 pub mod state;
 pub mod theme;

@@ -36,6 +36,8 @@ iced = { workspace = true, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "json"] }
 tiny_http = "0.12"
 rustls = { workspace = true }
+# 快捷键覆盖配置（gui::keys，文档 14）
+toml = { workspace = true }
 
 [dev-dependencies]
 jita-protocol = { workspace = true }

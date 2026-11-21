@@ -7,7 +7,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 
 use crate::gui::node::TimelineRow;
-use crate::gui::state::{key_label, MainView, Message, Overlay, State};
+use crate::gui::state::{MainView, Message, Overlay, State};
 use crate::gui::theme::{self, c, fs, sp, *};
 
 pub fn view(state: &State) -> Element<'_, Message> {
@@ -111,25 +111,25 @@ fn status_band(state: &State) -> Element<'_, Message> {
         .map(|a| a.name.as_str())
         .unwrap_or(&state.agent_id);
     band_row = band_row.push(
-        button(text(format!("{agent_name} {}", key_label("cmd+shift+a"))).size(fs::META))
+        button(text(format!("{agent_name} {}", state.keys.label("agent_select"))).size(fs::META))
             .on_press(Message::OpenAgentSelect)
             .style(outline_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text(format!("多机 {}", key_label("cmd+shift+m"))).size(fs::META))
+        button(text(format!("多机 {}", state.keys.label("multi_node"))).size(fs::META))
             .on_press(Message::OpenMultiNode)
             .style(ghost_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text(format!("凭据 {}", key_label("cmd+shift+k"))).size(fs::META))
+        button(text(format!("凭据 {}", state.keys.label("settings"))).size(fs::META))
             .on_press(Message::OpenSettings)
             .style(outline_button)
             .padding([sp::S1, sp::S3]),
     );
     band_row = band_row.push(
-        button(text(format!("＋ 新会话 {}", key_label("cmd+n"))).size(fs::SMALL))
+        button(text(format!("＋ 新会话 {}", state.keys.label("new_session"))).size(fs::SMALL))
             .on_press(Message::OpenNewSession)
             .style(primary_button)
             .padding([sp::S1, sp::S3]),
@@ -235,11 +235,11 @@ fn empty_state(state: &State) -> Element<'_, Message> {
         text(hint).size(fs::BODY).color(c::TEXT_2),
         Space::new().height(sp::S3),
         row![
-            button(text(format!("新建会话 {}", key_label("cmd+n"))).size(fs::SMALL))
+            button(text(format!("新建会话 {}", state.keys.label("new_session"))).size(fs::SMALL))
                 .on_press(Message::OpenNewSession)
                 .style(primary_button)
                 .padding([sp::S2, sp::S4]),
-            button(text(format!("配置模型 {}", key_label("cmd+shift+k"))).size(fs::SMALL))
+            button(text(format!("配置模型 {}", state.keys.label("settings"))).size(fs::SMALL))
                 .on_press(Message::OpenSettings)
                 .style(outline_button)
                 .padding([sp::S2, sp::S4]),
@@ -422,7 +422,7 @@ fn drawer(state: &State) -> Element<'_, Message> {
                 .size(fs::SMALL)
                 .color(c::TEXT_2),
             Space::new().height(sp::S3),
-            text(format!("{} 收起", key_label("cmd+\\"))).size(fs::META).color(c::TEXT_3),
+            text(format!("{} 收起", state.keys.label("inspector"))).size(fs::META).color(c::TEXT_3),
         ]
         .spacing(sp::S2),
     )
@@ -457,13 +457,11 @@ fn mention_bar(state: &State) -> Element<'_, Message> {
 }
 
 fn composer(state: &State) -> Element<'_, Message> {
-    // text_input 的 placeholder 是 &str，这里用平台常量避免临时 String
+    // 快捷键可能在 shortcuts.toml 里被覆盖，placeholder 不再硬编码具体按键
     let placeholder = if state.slash_hint {
         "/new · /stop · /settings"
-    } else if cfg!(target_os = "macos") {
-        "给 agent 下一条指令…（⏎ 发送，⌘. 停止，⌘N 新会话）"
     } else {
-        "给 agent 下一条指令…（⏎ 发送，Ctrl+. 停止，Ctrl+N 新会话）"
+        "给 agent 下一条指令…（⏎ 发送）"
     };
     container(
         row![
@@ -711,6 +709,50 @@ fn settings_page(state: &State) -> Element<'_, Message> {
     .max_width(760.0);
 
     col = col.push(settings_section(state));
+
+    // —— 快捷键（单一来源 keys.rs；支持 shortcuts.toml 覆盖）——
+    col = col.push(Space::new().height(sp::S6));
+    col = col.push(text("快捷键").size(fs::BODY).color(c::TEXT_1));
+    col = col.push(
+        text(format!(
+            "配置文件：{}（[shortcuts] id = \"ctrl+alt+n\"；未写的用默认；改完重启生效）",
+            crate::gui::keys::KeyMap::path().display()
+        ))
+        .size(fs::META)
+        .color(c::TEXT_3),
+    );
+    if let Some(err) = &state.keys.error {
+        col = col.push(text(err).size(fs::META).color(c::DANGER));
+    }
+    let conflicts = state.keys.conflicts();
+    if !conflicts.is_empty() {
+        let list = conflicts
+            .iter()
+            .map(|c| format!("{} ↔ {}", state.keys.label(c.first), state.keys.label(c.second)))
+            .collect::<Vec<_>>()
+            .join("；");
+        col = col.push(
+            text(format!("⚠ 快捷键冲突：{list}"))
+                .size(fs::META)
+                .color(c::DANGER),
+        );
+    }
+    for (group, items) in crate::gui::keys::grouped_shortcuts() {
+        col = col.push(Space::new().height(sp::S2));
+        col = col.push(text(group).size(fs::SMALL).color(c::TEXT_2));
+        for s in items {
+            let mut line = row![
+                text(state.keys.label(s.id)).size(fs::SMALL).color(c::TEXT_1),
+                Space::new().width(Length::Fill),
+                text(s.description).size(fs::META).color(c::TEXT_2),
+            ]
+            .align_y(Alignment::Center);
+            if state.keys.is_overridden(s.id) {
+                line = line.push(text("已覆盖").size(fs::META).color(c::ACCENT));
+            }
+            col = col.push(line);
+        }
+    }
 
     col = col.push(Space::new().height(sp::S6));
     col = col.push(text("多机 · Cloudflare").size(fs::BODY).color(c::TEXT_1));
@@ -1035,7 +1077,7 @@ fn multi_node_section(state: &State) -> Element<'_, Message> {
 fn agent_select_card(state: &State) -> Element<'_, Message> {
     let mut col = column![
         text("选择 agent").size(fs::BODY).color(c::TEXT_1),
-        text(format!("{} 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。", key_label("cmd+shift+a")))
+        text(format!("{} 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。", state.keys.label("agent_select")))
             .size(fs::META)
             .color(c::TEXT_2),
         Space::new().height(sp::S3),
