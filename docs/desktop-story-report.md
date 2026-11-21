@@ -330,3 +330,14 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 > 不支持 Zed 的 context 树（`>`）、属性（`os == ...`）、`fn-`、`use_key_equivalents`、
 > `SendKeystrokes`、动作参数、可配置 chord 超时。已在 `docs/14` 如实标注。
 
+## 设置弹窗 / 内联新建 / 托盘验收（2026-11-21）
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| 设置弹窗（Codex 风格） | `--open-settings`（等价 `Ctrl+Shift+K`） | 两栏：左侧「设置」+ 搜索 + 分类（模型提供方/多机/快捷键/关于），右侧大标题 + 放大后的表单；右上角 `×`；点击 `×` 关闭回到会话页 | `46-settings-dialog.png` |
+| 内联新建 | `Ctrl+N` | 主区域**顶部内联表单**（标题/工作目录/创建），无遮罩、空状态与时间线仍可见；卡片撑满内容宽度 | `48-new-session-inline.png` |
+| 托盘 | 点窗口关闭红点 → `gdbus ... Activate` | 进程 `jita` 仍在、窗口隐藏；Activate 后窗口恢复，设置弹窗状态保留（不是重启） | `47-tray-restore.png` |
+
+补充：托盘已注册为 `org.kde.StatusNotifierItem-<pid>-1`（D-Bus 可见）；`exit_on_close_request(false)`
++ `window::set_mode(Hidden)` 实现关闭隐藏；`iced::exit()` 只在托盘菜单「退出」时调用。
+

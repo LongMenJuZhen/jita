@@ -42,3 +42,7 @@ toml = { workspace = true }
 [dev-dependencies]
 jita-protocol = { workspace = true }
 jita-arbiter = { workspace = true }
+
+# KDE 托盘（StatusNotifierItem，ksni）：关闭窗口隐藏、托盘显示/退出。仅 Linux 编译。
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.7", features = ["blocking"] }

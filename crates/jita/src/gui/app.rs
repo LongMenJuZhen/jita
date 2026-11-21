@@ -8,11 +8,17 @@ use crate::gui::theme;
 use crate::gui::view::view;
 
 pub fn run(open_settings: bool) -> iced::Result {
+    // 托盘：关闭窗口只隐藏，托盘图标可唤回 / 退出
+    let (tray_tx, tray_rx) = std::sync::mpsc::channel();
+    let _tray = crate::gui::tray::start(tray_tx);
+    let tray_rx = std::sync::Arc::new(std::sync::Mutex::new(tray_rx));
+
     let mut app = iced::application(
         move || {
             let mut state = State::new();
+            state.tray_rx = Some(tray_rx.clone());
             if open_settings {
-                state.view = crate::gui::state::MainView::Settings;
+                state.overlay = crate::gui::state::Overlay::Settings;
             }
             state
         },
@@ -20,6 +26,7 @@ pub fn run(open_settings: bool) -> iced::Result {
         view,
     )
     .title("Jita")
+    .exit_on_close_request(false)
     .theme(app_theme)
     .window(window::Settings {
         size: Size::new(1280.0, 800.0),
@@ -58,6 +65,7 @@ fn app_theme(_state: &State) -> iced::Theme {
 fn app_subscription(_state: &State) -> Subscription<Message> {
     Subscription::batch([
         iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick),
+        iced::window::close_requests().map(Message::WindowCloseRequested),
         iced::event::listen().map(Message::Event),
     ])
 }

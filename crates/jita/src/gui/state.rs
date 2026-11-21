@@ -18,8 +18,17 @@ use crate::node::default_sessions_dir;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Overlay {
     None,
-    NewSession,
+    Settings,
     AgentSelect,
+}
+
+/// 设置弹窗的分类（左侧导航，Codex/ChatGPT 风格两栏）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Provider,
+    Cloud,
+    Shortcuts,
+    About,
 }
 
 /// 多键 chord 等待状态（Zed 风格：1 秒超时）。
@@ -27,14 +36,6 @@ pub enum Overlay {
 pub struct PendingChord {
     pub strokes: Vec<Stroke>,
     pub since: Instant,
-}
-
-/// 主区域页面：会话 / 设置。设置类内容常驻主区域，不再用独立浮层
-/// （用户反馈：配置不该放顶层窗口）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MainView {
-    Sessions,
-    Settings,
 }
 
 /// `jita cloud status` 的投影（界面只读这个，不自己造状态）。
@@ -119,8 +120,16 @@ pub struct State {
     pub timeline: Vec<TimelineRow>,
     pub draft: String,
     pub overlay: Overlay,
-    /// 主区域当前页面（会话 / 设置）
-    pub view: MainView,
+    /// 设置弹窗的分类
+    pub settings_tab: SettingsTab,
+    /// 设置弹窗左侧搜索
+    pub settings_search: String,
+    /// 新建会话表单（内联在主区域顶部，非弹窗）
+    pub new_session_open: bool,
+    /// 托盘命令接收端（Linux；关闭窗口隐藏后由托盘唤回）
+    pub tray_rx: Option<
+        std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<crate::gui::tray::TrayCommand>>>,
+    >,
     /// 快捷键映射（默认 + `keymap.json`；启动时加载一次）
     pub keys: KeyMap,
     /// 正在等待第二/第三个键的 chord
@@ -191,7 +200,10 @@ impl State {
             timeline,
             draft: String::new(),
             overlay: Overlay::None,
-            view: MainView::Sessions,
+            settings_tab: SettingsTab::Provider,
+            settings_search: String::new(),
+            new_session_open: false,
+            tray_rx: None,
             keys: KeyMap::load(),
             pending_chord: None,
             chord_hint: None,
@@ -257,6 +269,8 @@ fn source_label(settings: &ProviderSettings, _path: &PathBuf) -> String {
 #[derive(Clone, Debug)]
 pub enum Message {
     Tick,
+    /// 用户点了窗口关闭：隐藏到托盘，不退出
+    WindowCloseRequested(iced::window::Id),
     Event(iced::Event),
     Draft(String),
     Submit,
@@ -303,6 +317,8 @@ pub enum Message {
     CloudOpenTokenPage,
     CloudOpenDashboard,
     OpenKeymap,
+    SettingsTab(SettingsTab),
+    SettingsSearch(String),
     CloudJoinUrl(String),
     CloudRefresh(CloudSnapshot),
     CloudDeploy,
@@ -318,6 +334,17 @@ pub enum Message {
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Tick => {
+            // 托盘命令（显示窗口 / 退出）：每 200ms 轮询一次，够用且不引入额外依赖
+            if let Some(cmd) = state
+                .tray_rx
+                .as_ref()
+                .and_then(|rx| rx.lock().ok().and_then(|rx| rx.try_recv().ok()))
+            {
+                return match cmd {
+                    crate::gui::tray::TrayCommand::Show => show_window(),
+                    crate::gui::tray::TrayCommand::Quit => iced::exit(),
+                };
+            }
             let exited = state.node.poll_exited();
             let before = state.timeline.len();
             let sessions_before = state.sessions.len();
@@ -347,7 +374,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             // 设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新一次 coordinator 状态
-            if state.view == MainView::Settings
+            if state.overlay == Overlay::Settings
                 && !state.cloud.busy
                 && state
                     .cloud
@@ -407,7 +434,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::SelectSession(id) => {
             state.selected = Some(id);
-            state.view = MainView::Sessions;
             state.refresh();
             Task::none()
         }
@@ -419,7 +445,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             let n = state.sessions.len() + 1;
             state.new_title = format!("任务 {n}");
             state.new_workspace = default_workspace(&state.new_title).display().to_string();
-            state.overlay = Overlay::NewSession;
+            state.new_session_open = true;
             Task::none()
         }
         Message::NewTitle(text) => {
@@ -434,16 +460,32 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::CreateSession => create_session(state),
         Message::OpenSettings => {
-            state.view = MainView::Settings;
-            state.settings.status.clear();
+            // 与快捷键 settings.open 一致：再按/再点一次关闭弹窗
+            state.overlay = if state.overlay == Overlay::Settings {
+                Overlay::None
+            } else {
+                state.settings.status.clear();
+                Overlay::Settings
+            };
             Task::none()
         }
         Message::CloseSettings => {
-            state.view = MainView::Sessions;
+            if state.overlay == Overlay::Settings {
+                state.overlay = Overlay::None;
+            }
+            Task::none()
+        }
+        Message::SettingsTab(tab) => {
+            state.settings_tab = tab;
+            Task::none()
+        }
+        Message::SettingsSearch(text) => {
+            state.settings_search = text;
             Task::none()
         }
         Message::CloseOverlay => {
             state.overlay = Overlay::None;
+            state.new_session_open = false;
             Task::none()
         }
         Message::SettingsEnabled(v) => {
@@ -510,8 +552,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenMultiNode => {
-            // 设置页里的「多机 · Cloudflare」分区；高级配置展开便于开发版填包目录
-            state.view = MainView::Settings;
+            // 打开设置弹窗并切到「多机 · Cloudflare」分类
+            state.overlay = Overlay::Settings;
+            state.settings_tab = SettingsTab::Cloud;
             state.cloud.advanced = true;
             state.cloud.note.clear();
             state.cloud.last_poll = Some(Instant::now());
@@ -683,6 +726,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.cloud.busy = false;
             refresh_cloud()
         }
+        Message::WindowCloseRequested(id) => {
+            // 关闭窗口 = 隐藏到托盘；真正退出走托盘菜单「退出」
+            iced::window::set_mode(id, iced::window::Mode::Hidden)
+        }
         Message::Approve | Message::Reject => {
             // 外部操作卡片：脚本模式不产生外部步骤，保留快捷键位置（后续接入）
             state.notice = Some("当前没有待批准的外部操作".into());
@@ -792,6 +839,16 @@ fn disconnect_task() -> Task<Message> {
     )
 }
 
+fn show_window() -> Task<Message> {
+    iced::window::oldest().then(|id| match id {
+        Some(id) => Task::batch([
+            iced::window::set_mode(id, iced::window::Mode::Windowed),
+            iced::window::minimize(id, false),
+        ]),
+        None => Task::none(),
+    })
+}
+
 fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
     let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return Task::none();
@@ -852,12 +909,13 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
 /// 当前 UI 上下文（Zed 风格的简化版：没有 context 树，只有层）。
 fn active_contexts(state: &State) -> Vec<&'static str> {
     let mut v = vec!["Global"];
-    match state.view {
-        MainView::Sessions => v.push("Sessions"),
-        MainView::Settings => v.push("Settings"),
-    }
-    if state.overlay != Overlay::None {
-        v.push("Overlay");
+    match state.overlay {
+        Overlay::Settings => {
+            v.push("Overlay");
+            v.push("Settings");
+        }
+        Overlay::None => v.push("Sessions"),
+        _ => v.push("Overlay"),
     }
     v
 }
@@ -874,20 +932,20 @@ fn digit_from_chord(chord: &Chord) -> Option<usize> {
 fn run_action(state: &mut State, action: &str, digit: Option<usize>) -> Task<Message> {
     match action {
         "settings.open" => {
-            if state.view == MainView::Settings {
-                state.view = MainView::Sessions;
+            state.overlay = if state.overlay == Overlay::Settings {
+                Overlay::None
             } else {
-                state.view = MainView::Settings;
                 state.settings.status.clear();
-            }
+                Overlay::Settings
+            };
             Task::none()
         }
         "settings.multi_node" => update(state, Message::OpenMultiNode),
         "settings.close" => {
             if state.overlay != Overlay::None {
                 state.overlay = Overlay::None;
-            } else if state.view == MainView::Settings {
-                state.view = MainView::Sessions;
+            } else if state.new_session_open {
+                state.new_session_open = false;
             } else {
                 state.draft.clear();
             }
@@ -1101,6 +1159,7 @@ fn create_session(state: &mut State) -> Task<Message> {
     let _ = std::fs::create_dir_all(&workspace);
     state.selected = Some(id.clone());
     state.overlay = Overlay::None;
+    state.new_session_open = false;
     state.draft.clear();
     state.notice = Some(format!("已新建「{title}」· 在下方输入任务并回车"));
     state.refresh();

@@ -7,35 +7,36 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 
 use crate::gui::node::TimelineRow;
-use crate::gui::state::{MainView, Message, Overlay, State};
+use crate::gui::state::{Message, Overlay, SettingsTab, State};
 use crate::gui::theme::{self, c, fs, sp, *};
 
 pub fn view(state: &State) -> Element<'_, Message> {
-    let main: Element<'_, Message> = match state.view {
-        MainView::Sessions => main_area(state),
-        MainView::Settings => settings_page(state),
-    };
-    let core = row![rail(state), main, drawer(state)]
-        .height(Length::Fill)
-        .spacing(0);
-    // 设置是主区域页面（不再用独立浮层）；只有新建会话/agent 选择保留浮层。
-    let base: Element<'_, Message> = if state.view == MainView::Settings {
-        column![status_band(state), core].spacing(0).into()
-    } else {
-        column![
-            status_band(state),
-            core,
-            mention_bar(state),
-            composer(state),
+    // 左侧轨道贯穿整个内容高度；composer 只属于右侧主区域。
+    // 设置是弹窗（两栏，Codex/ChatGPT 风格），覆盖在会话页之上。
+    let base: Element<'_, Message> = column![
+        status_band(state),
+        row![
+            rail(state),
+            column![
+                row![main_area(state), drawer(state)]
+                    .height(Length::Fill)
+                    .spacing(0),
+                mention_bar(state),
+                composer(state),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
         ]
-        .spacing(0)
-        .into()
-    };
+        .height(Length::Fill)
+        .spacing(0),
+    ]
+    .spacing(0)
+    .into();
 
     match state.overlay {
         Overlay::None => base,
-        Overlay::NewSession => {
-            let card = new_session_card(state);
+        Overlay::Settings => {
+            let card = settings_card(state);
             overlay(base, card)
         }
         Overlay::AgentSelect => {
@@ -64,13 +65,19 @@ fn status_band(state: &State) -> Element<'_, Message> {
     } else {
         c::TEXT_3
     });
-    let label = text(format!(
-        "本机 · epoch {} · 单机{}",
-        state.selected_epoch(),
-        if state.running() { " · 运行中" } else { "" }
-    ))
-    .size(fs::SMALL)
-    .color(c::TEXT_2);
+    // 顶栏只放用户关心的：节点/池状态、模型、agent、新会话。
+    // epoch 是内部一致性概念，放细节抽屉，不占顶栏。
+    let node_label = if state.cloud.snapshot.mode == "multi" {
+        format!("本机 · {}", state.cloud.snapshot.node)
+    } else {
+        "本机 · 单机".to_owned()
+    };
+    let node_label = if state.running() {
+        format!("{node_label} · 运行中")
+    } else {
+        node_label
+    };
+    let label = text(node_label).size(fs::SMALL).color(c::TEXT_2);
 
     let mut band_row = row![dot, label].spacing(sp::S2).align_y(Alignment::Center);
     if let Some(hint) = &state.chord_hint {
@@ -83,9 +90,9 @@ fn status_band(state: &State) -> Element<'_, Message> {
     band_row = band_row.push(Space::new().width(Length::Fill));
     band_row = band_row.push(
         text(if state.configured() {
-            format!("模型已配置 · {}", state.config_source)
+            format!("模型 · {}", state.settings.settings.model)
         } else {
-            "未配置模型 · 脚本模式".into()
+            "脚本模式 · 未配置模型".into()
         })
         .size(fs::META)
         .color(c::TEXT_3),
@@ -118,25 +125,13 @@ fn status_band(state: &State) -> Element<'_, Message> {
         .map(|a| a.name.as_str())
         .unwrap_or(&state.agent_id);
     band_row = band_row.push(
-        button(text(format!("{agent_name} {}", state.keys.label("agent.select"))).size(fs::META))
+        button(text(agent_name).size(fs::META))
             .on_press(Message::OpenAgentSelect)
             .style(outline_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text(format!("多机 {}", state.keys.label("settings.multi_node"))).size(fs::META))
-            .on_press(Message::OpenMultiNode)
-            .style(ghost_button)
-            .padding([sp::S1, sp::S2]),
-    );
-    band_row = band_row.push(
-        button(text(format!("凭据 {}", state.keys.label("settings.open"))).size(fs::META))
-            .on_press(Message::OpenSettings)
-            .style(outline_button)
-            .padding([sp::S1, sp::S3]),
-    );
-    band_row = band_row.push(
-        button(text(format!("＋ 新会话 {}", state.keys.label("session.new"))).size(fs::SMALL))
+        button(text("＋ 新会话").size(fs::SMALL))
             .on_press(Message::OpenNewSession)
             .style(primary_button)
             .padding([sp::S1, sp::S3]),
@@ -181,8 +176,27 @@ fn rail(state: &State) -> Element<'_, Message> {
             .width(Length::Fill),
         );
     }
-    container(col)
-        .width(72)
+    // 设置入口固定在轨道底部：不用记快捷键也能找到
+    col = col.push(Space::new().height(Length::Fill));
+    // 固定图标、固定语义：再点一次 toggle 返回，但标签不变（返回由页头/Esc 表达）
+    col = col.push(
+        button(
+            container(
+                text("⚙")
+                    .font(iced::Font::with_name("Noto Sans Symbols"))
+                    .size(14)
+                    .color(c::TEXT_2),
+            )
+            .width(Length::Fill)
+            .center_x(Length::Fill),
+        )
+        .on_press(Message::OpenSettings)
+        .style(ghost_button)
+        .padding([sp::S1, sp::S2])
+        .width(Length::Fill),
+    );
+    container(col.height(Length::Fill))
+        .width(56)
         .height(Length::Fill)
         .padding([sp::S3, sp::S1])
         .style(rail_style)
@@ -198,6 +212,9 @@ fn main_area(state: &State) -> Element<'_, Message> {
         .spacing(sp::S3)
         .padding([sp::S5, sp::S6])
         .max_width(760.0);
+    if state.new_session_open {
+        col = col.push(new_session_inline(state));
+    }
     if state.selected.is_none() {
         col = col.push(empty_state(state));
     } else {
@@ -246,7 +263,7 @@ fn empty_state(state: &State) -> Element<'_, Message> {
                 .on_press(Message::OpenNewSession)
                 .style(primary_button)
                 .padding([sp::S2, sp::S4]),
-            button(text(format!("配置模型 {}", state.keys.label("settings.open"))).size(fs::SMALL))
+            button(text(format!("设置 {}", state.keys.label("settings.open"))).size(fs::SMALL))
                 .on_press(Message::OpenSettings)
                 .style(outline_button)
                 .padding([sp::S2, sp::S4]),
@@ -464,15 +481,15 @@ fn mention_bar(state: &State) -> Element<'_, Message> {
 }
 
 fn composer(state: &State) -> Element<'_, Message> {
-    // 快捷键可能在 shortcuts.toml 里被覆盖，placeholder 不再硬编码具体按键
     let placeholder = if state.slash_hint {
         "/new · /stop · /settings"
     } else {
         "给 agent 下一条指令…（⏎ 发送）"
     };
+    let value = state.draft.as_str();
     container(
         row![
-            text_input(placeholder, &state.draft)
+            text_input(placeholder, value)
                 .id("composer")
                 .on_input(Message::Draft)
                 .on_submit(Message::Submit)
@@ -508,14 +525,14 @@ fn field<'a>(
     let mut input = text_input(placeholder, value)
         .on_input(on_input)
         .on_submit_maybe(submit)
-        .size(fs::SMALL)
+        .size(fs::BODY)
         .padding([sp::S2, sp::S3])
         .style(field_input);
     if secret {
         input = input.secure(true);
     }
     column![
-        text(label).size(fs::META).color(c::TEXT_2),
+        text(label).size(fs::SMALL).color(c::TEXT_2),
         Space::new().height(sp::S1),
         input,
     ]
@@ -545,52 +562,63 @@ fn overlay_card<'a>(title: &'a str, content: Element<'a, Message>) -> Element<'a
     .into()
 }
 
-fn new_session_card(state: &State) -> Element<'_, Message> {
-    let content = column![
-        field(
-            "会话标题",
-            &state.new_title,
-            "例如：整理周报",
-            Message::NewTitle,
-            false,
-            Some(Message::CreateSession),
-        ),
-        Space::new().height(sp::S3),
-        field(
-            "工作目录",
-            &state.new_workspace,
-            "默认 ~/jita/ws/<标题>",
-            Message::NewWorkspace,
-            false,
-            Some(Message::CreateSession),
-        ),
-        Space::new().height(sp::S4),
-        row![
-            button(text("取消").size(fs::SMALL))
-                .on_press(Message::CloseOverlay)
-                .style(ghost_button)
-                .padding([sp::S2, sp::S4]),
-            Space::new().width(Length::Fill),
-            button(text("创建并选中 ⏎").size(fs::SMALL))
-                .on_press(Message::CreateSession)
-                .style(primary_button)
-                .padding([sp::S2, sp::S4]),
+/// 新建会话：内联在主区域顶部（非弹窗），标题/目录/创建一行完成。
+/// 主流 agent（opencode / Claude Code / ChatGPT）都不弹模态窗。
+fn new_session_inline(state: &State) -> Element<'_, Message> {
+    container(
+        column![
+            row![
+                text("新建会话").size(fs::BODY).color(c::TEXT_1),
+                Space::new().width(Length::Fill),
+                button(text("取消 Esc").size(fs::META))
+                    .on_press(Message::CloseOverlay)
+                    .style(ghost_button),
+            ]
+            .align_y(Alignment::Center),
+            field(
+                "会话标题",
+                &state.new_title,
+                "例如：整理周报",
+                Message::NewTitle,
+                false,
+                Some(Message::CreateSession),
+            ),
+            field(
+                "工作目录",
+                &state.new_workspace,
+                "默认 ~/jita/ws/<标题>",
+                Message::NewWorkspace,
+                false,
+                Some(Message::CreateSession),
+            ),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("创建并选中 ⏎").size(fs::SMALL))
+                    .on_press(Message::CreateSession)
+                    .style(primary_button)
+                    .padding([sp::S2, sp::S4]),
+            ]
+            .align_y(Alignment::Center),
         ]
-        .align_y(Alignment::Center),
-        text("创建后直接在下方输入任务并回车；脚本模式不需要模型")
-            .size(fs::META)
-            .color(c::TEXT_3),
-    ]
-    .spacing(sp::S2);
-    overlay_card("新会话", content.into())
+        .spacing(sp::S2),
+    )
+    .width(Length::Fill)
+    .padding(sp::S4)
+    .style(card_style)
+    .into()
 }
 
 fn settings_section(state: &State) -> Element<'_, Message> {
     let s = &state.settings;
     let content = column![
+        text("模型提供方").size(fs::DISPLAY).color(c::TEXT_1),
+        text("本机端点、模型与提示词；保存在 provider.toml（0600）")
+            .size(fs::SMALL)
+            .color(c::TEXT_2),
+        Space::new().height(sp::S3),
         row![
             checkbox(s.settings.enabled).on_toggle(Message::SettingsEnabled),
-            text("启用自定义端点").size(fs::SMALL).color(c::TEXT_1),
+            text("启用自定义端点").size(fs::BODY).color(c::TEXT_1),
             Space::new().width(Length::Fill),
             text(format!("生效来源：{}", state.config_source))
                 .size(fs::META)
@@ -660,18 +688,18 @@ fn settings_section(state: &State) -> Element<'_, Message> {
         .spacing(sp::S2),
         Space::new().height(sp::S3),
         row![
-            button(text("保存").size(fs::SMALL))
+            button(text("保存").size(fs::BODY))
                 .on_press(Message::SettingsSave)
                 .style(primary_button)
                 .padding([sp::S2, sp::S4]),
-            button(text("重新载入").size(fs::SMALL))
+            button(text("重新载入").size(fs::BODY))
                 .on_press(Message::SettingsReload)
                 .style(outline_button)
-                .padding([sp::S2, sp::S3]),
-            button(text("测试连接").size(fs::SMALL))
+                .padding([sp::S2, sp::S4]),
+            button(text("测试连接").size(fs::BODY))
                 .on_press(Message::SettingsTest)
                 .style(outline_button)
-                .padding([sp::S2, sp::S3]),
+                .padding([sp::S2, sp::S4]),
         ]
         .spacing(sp::S2),
         text(if s.status.is_empty() {
@@ -688,40 +716,93 @@ fn settings_section(state: &State) -> Element<'_, Message> {
 }
 
 /// 设置页（主区域，不再用浮层）：模型提供方 + 多机 · Cloudflare 同页。
-fn settings_page(state: &State) -> Element<'_, Message> {
-    let mut col = column![
+/// 设置弹窗：左侧分类 + 搜索，右侧详情（Codex/ChatGPT 风格）。
+fn settings_card(state: &State) -> Element<'_, Message> {
+    let tabs = [
+        (SettingsTab::Provider, "模型提供方", "本机端点、模型与提示词"),
+        (SettingsTab::Cloud, "多机 · Cloudflare", "coordinator、部署与节点池"),
+        (SettingsTab::Shortcuts, "快捷键", "Zed 风格 keymap.json"),
+        (SettingsTab::About, "关于", "版本与本机路径"),
+    ];
+    let query = state.settings_search.trim().to_lowercase();
+
+    let mut left = column![
         row![
-            text("设置").size(fs::TITLE).color(c::TEXT_1),
+            text("设置").size(fs::DISPLAY).color(c::TEXT_1),
             Space::new().width(Length::Fill),
-            // Cloudflare 入口放页头：不用滚到多机分区就能看到
-            button(text("Cloudflare 控制台").size(fs::META))
-                .on_press(Message::CloudOpenDashboard)
-                .style(outline_button)
-                .padding([sp::S1, sp::S2]),
-            button(text("创建 API Token").size(fs::META))
-                .on_press(Message::CloudOpenTokenPage)
+            button(text("×").size(fs::DISPLAY).color(c::TEXT_2))
+                .on_press(Message::CloseSettings)
                 .style(ghost_button)
                 .padding([sp::S1, sp::S2]),
-            button(text("← 返回会话 Esc").size(fs::META))
-                .on_press(Message::CloseSettings)
-                .style(ghost_button),
         ]
         .align_y(Alignment::Center),
-        Space::new().height(sp::S3),
-        text("模型提供方").size(fs::BODY).color(c::TEXT_1),
-        Space::new().height(sp::S1),
+        text_input("搜索设置…", &state.settings_search)
+            .on_input(Message::SettingsSearch)
+            .size(fs::SMALL)
+            .padding([sp::S2, sp::S3])
+            .style(field_input),
     ]
-    .spacing(sp::S2)
-    .padding([sp::S5, sp::S6])
-    .max_width(760.0);
+    .spacing(sp::S3)
+    .padding(sp::S5)
+    .width(280);
 
-    col = col.push(settings_section(state));
+    for (tab, label, desc) in tabs {
+        if !query.is_empty()
+            && !label.to_lowercase().contains(&query)
+            && !desc.to_lowercase().contains(&query)
+        {
+            continue;
+        }
+        let active = state.settings_tab == tab;
+        left = left.push(
+            button(
+                column![
+                    text(label)
+                        .size(fs::BODY)
+                        .color(if active { c::ACCENT } else { c::TEXT_1 }),
+                    text(desc).size(fs::SMALL).color(c::TEXT_3),
+                ]
+                .spacing(0),
+            )
+            .on_press(Message::SettingsTab(tab))
+            .style(if active { outline_button } else { ghost_button })
+            .padding([sp::S3, sp::S3])
+            .width(Length::Fill),
+        );
+    }
 
-    // —— 快捷键（Zed 风格 keymap.json：context + chord + null 禁用）——
-    col = col.push(Space::new().height(sp::S6));
-    col = col.push(
+    let right: Element<'_, Message> = match state.settings_tab {
+        SettingsTab::Provider => settings_section(state),
+        SettingsTab::Cloud => multi_node_section(state),
+        SettingsTab::Shortcuts => shortcuts_section(state),
+        SettingsTab::About => about_section(state),
+    };
+    let right = container(scrollable(right).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(sp::S5);
+
+    container(
         row![
-            text("快捷键").size(fs::BODY).color(c::TEXT_1),
+            container(left)
+                .width(280)
+                .height(Length::Fill)
+                .style(rail_style),
+            right,
+        ]
+        .height(Length::Fill),
+    )
+    .width(1000)
+    .height(700)
+    .style(card_style)
+    .into()
+}
+
+/// 快捷键分类：keymap 路径、错误/冲突、按动作列出 chord/context/来源。
+fn shortcuts_section(state: &State) -> Element<'_, Message> {
+    let mut col = column![
+        row![
+            text("快捷键").size(fs::DISPLAY).color(c::TEXT_1),
             Space::new().width(Length::Fill),
             button(text("打开 keymap.json").size(fs::META))
                 .on_press(Message::OpenKeymap)
@@ -729,15 +810,15 @@ fn settings_page(state: &State) -> Element<'_, Message> {
                 .padding([sp::S1, sp::S2]),
         ]
         .align_y(Alignment::Center),
-    );
-    col = col.push(
         text(format!(
             "Zed 风格：{}（JSON 数组；context / 空格分隔 chord / null 禁用 / linux|macos|windows 平台块）",
             crate::gui::keys::KeyMap::path().display()
         ))
         .size(fs::META)
         .color(c::TEXT_3),
-    );
+    ]
+    .spacing(sp::S2);
+
     if let Some(err) = &state.keys.error {
         col = col.push(text(err).size(fs::META).color(c::DANGER));
     }
@@ -787,6 +868,7 @@ fn settings_page(state: &State) -> Element<'_, Message> {
                 .color(c::DANGER),
         );
     }
+
     let disabled: Vec<_> = state
         .keys
         .rules
@@ -807,6 +889,7 @@ fn settings_page(state: &State) -> Element<'_, Message> {
             );
         }
     }
+
     for (group, actions) in crate::gui::keys::grouped_actions() {
         col = col.push(Space::new().height(sp::S2));
         col = col.push(text(group).size(fs::SMALL).color(c::TEXT_2));
@@ -822,8 +905,6 @@ fn settings_page(state: &State) -> Element<'_, Message> {
             } else if a.id == "session.select_digit" {
                 line = line.push(text("Alt+1 … Alt+9").size(fs::META).color(c::TEXT_2));
             } else {
-                // 同一 action 可以绑多个不同 chord（Zed 语义）：一行内用 / 分隔，
-                // 同 chord+context 只显示优先级最高的一条。
                 let mut seen = std::collections::BTreeSet::new();
                 let mut labels = Vec::new();
                 for rule in rules.iter().rev() {
@@ -862,37 +943,56 @@ fn settings_page(state: &State) -> Element<'_, Message> {
         }
     }
 
-    col = col.push(Space::new().height(sp::S6));
-    col = col.push(text("多机 · Cloudflare").size(fs::BODY).color(c::TEXT_1));
-    col = col.push(
-        text(
-            "单机已完整可用，多机才需要 Cloudflare。部署 coordinator 后，\
-             节点掉线时热备会在约 30 秒内从最近检查点接管。",
-        )
-        .size(fs::META)
-        .color(c::TEXT_2),
-    );
-    col = col.push(Space::new().height(sp::S2));
-    col = col.push(multi_node_section(state));
+    col.into()
+}
 
-    container(
-        container(scrollable(col).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(window_style)
+/// 关于分类：版本与本机路径。
+fn about_section(state: &State) -> Element<'_, Message> {
+    column![
+        text("关于").size(fs::DISPLAY).color(c::TEXT_1),
+        text("Jita · 设备 agent 环境池的本机节点与客户端")
+            .size(fs::META)
+            .color(c::TEXT_2),
+        Space::new().height(sp::S3),
+        text(format!("版本 {}", env!("CARGO_PKG_VERSION")))
+            .size(fs::SMALL)
+            .color(c::TEXT_1),
+        Space::new().height(sp::S2),
+        text("本机路径").size(fs::SMALL).color(c::TEXT_2),
+        text(format!(
+            "provider.toml：{}",
+            jita_protocol::provider_config_path().display()
+        ))
+        .size(fs::META)
+        .color(c::TEXT_3),
+        text(format!(
+            "keymap.json：{}",
+            crate::gui::keys::KeyMap::path().display()
+        ))
+        .size(fs::META)
+        .color(c::TEXT_3),
+        text(format!("会话目录：{}", state.node.dir.display()))
+            .size(fs::META)
+            .color(c::TEXT_3),
+        Space::new().height(sp::S2),
+        text("单机、离线可用；会话内容只在本机。")
+            .size(fs::META)
+            .color(c::TEXT_2),
+    ]
+    .spacing(sp::S2)
     .into()
 }
 
-/// 「多机」页（文档 13 第 8 节）：配置表单（Token/Account/Worker/包目录/API 地址）、
-/// 部署与销毁、单机/已连接状态。Token 只存内存、用完即清、不进日志。
 fn multi_node_section(state: &State) -> Element<'_, Message> {
     let cloud = &state.cloud;
     let snap = &cloud.snapshot;
-    let mut col = column![].spacing(sp::S3);
+    let mut col = column![
+        text("多机 · Cloudflare").size(fs::DISPLAY).color(c::TEXT_1),
+        text("单机已完整可用，多机才需要 Cloudflare；部署 coordinator 后热备约 30 秒接管。")
+            .size(fs::SMALL)
+            .color(c::TEXT_2),
+    ]
+    .spacing(sp::S3);
 
     if snap.mode != "multi" {
         // 未配置（单机）
@@ -912,7 +1012,7 @@ fn multi_node_section(state: &State) -> Element<'_, Message> {
                     .on_press(Message::CloudToggleToken)
                     .style(ghost_button),
                 Space::new().width(Length::Fill),
-                button(text("部署到我的 Cloudflare").size(fs::SMALL))
+                button(text("部署到我的 Cloudflare").size(fs::BODY))
                     .on_press_maybe(if cloud.busy {
                         None
                     } else {
@@ -1052,7 +1152,7 @@ fn multi_node_section(state: &State) -> Element<'_, Message> {
         col = col.push(
             row![
                 Space::new().width(Length::Fill),
-                button(text("加入已有的池").size(fs::SMALL))
+                button(text("加入已有的池").size(fs::BODY))
                     .on_press(Message::CloudJoin)
                     .style(outline_button)
                     .padding([sp::S2, sp::S4]),

@@ -5,6 +5,7 @@ pub mod app;
 pub mod keys;
 pub mod node;
 pub mod state;
+pub mod tray;
 pub mod theme;
 pub mod view;
 

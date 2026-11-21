@@ -5,11 +5,11 @@ use iced::widget::{button, container, text_input};
 use iced::{Color, Theme, theme::Palette};
 
 pub mod fs {
-    pub const META: f32 = 11.5;
-    pub const SMALL: f32 = 12.5;
-    pub const BODY: f32 = 13.5;
-    pub const TITLE: f32 = 15.0;
-    pub const DISPLAY: f32 = 20.0;
+    pub const META: f32 = 12.0;
+    pub const SMALL: f32 = 13.0;
+    pub const BODY: f32 = 14.5;
+    pub const TITLE: f32 = 17.0;
+    pub const DISPLAY: f32 = 24.0;
 }
 
 pub mod sp {
