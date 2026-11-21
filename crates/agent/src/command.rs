@@ -41,29 +41,38 @@ pub fn load_command(name: &str, content: &str) -> Result<Command> {
     })
 }
 
+/// 命令發現目錄（對齊 opencode `core/config/plugin/command.ts` 的
+/// `{command,commands}/**/*.md`）。
+pub const COMMAND_DIRS: [&str; 2] = ["command", "commands"];
+
 pub fn discover(roots: &[PathBuf]) -> Result<Vec<Command>> {
     let mut out = Vec::new();
     for root in roots {
-        let dir = root.join("command");
-        if !dir.exists() {
-            continue;
-        }
-        for entry in walkdir::WalkDir::new(&dir)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
+        for sub in COMMAND_DIRS {
+            let dir = root.join(sub);
+            if !dir.exists() {
                 continue;
             }
-            let rel = entry.path().strip_prefix(&dir).unwrap_or(entry.path());
-            let name = rel.with_extension("").to_string_lossy().replace('\\', "/");
-            let content = std::fs::read_to_string(entry.path())?;
-            if let Ok(cmd) = load_command(&name, &content) {
-                out.push(cmd);
+            for entry in walkdir::WalkDir::new(&dir)
+                .into_iter()
+                .filter_map(Result::ok)
+            {
+                if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
+                    continue;
+                }
+                let rel = entry.path().strip_prefix(&dir).unwrap_or(entry.path());
+                let name = rel.with_extension("").to_string_lossy().replace('\\', "/");
+                let content = std::fs::read_to_string(entry.path())?;
+                // 解碼失敗告警（對齊 opencode decode 失敗跳過）
+                match load_command(&name, &content) {
+                    Ok(cmd) => out.push(cmd),
+                    Err(e) => eprintln!("命令 {} 解析失敗（已跳過）：{e}", entry.path().display()),
+                }
             }
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.dedup_by(|a, b| a.name == b.name);
     Ok(out)
 }
 
@@ -134,7 +143,13 @@ fn expand_template(
 }
 
 /// 渲染模板：`$ARGUMENTS` / `$1`… / !`cmd` / @file。
-pub fn render(command: &Command, arguments: &str, project: &Path) -> Result<String> {
+/// `shell_override` 對齊 opencode 的 `config.shell` 選擇；None = 默認 sh。
+pub fn render_with_shell(
+    command: &Command,
+    arguments: &str,
+    project: &Path,
+    shell_override: Option<&str>,
+) -> Result<String> {
     // 文档 15 阶段 M：对齐 opencode `core/config/plugin/command.ts:177-191`：
     // - `$ARGUMENTS` 全量替换；
     // - `$1..$N` 位置参数，且**最后一个占位符吞并剩余参数**（如 `$1 $2` +
@@ -160,13 +175,17 @@ pub fn render(command: &Command, arguments: &str, project: &Path) -> Result<Stri
         let after = &rest[start + 2..];
         if let Some(end) = after.find('`') {
             let cmd = &after[..end];
-            let result = std::process::Command::new("sh")
+            // 文档 15 阶段 Q：按 config.shell 选 shell（默认 sh），并 combine
+            // stdout+stderr（对齐 opencode command.ts 的 combineOutput）。
+            let shell = shell_override.unwrap_or("sh");
+            let result = std::process::Command::new(shell)
                 .arg("-c")
                 .arg(cmd)
                 .current_dir(project)
                 .output()
                 .with_context(|| format!("命令模板执行失败：{cmd}"))?;
             out.push_str(&String::from_utf8_lossy(&result.stdout));
+            out.push_str(&String::from_utf8_lossy(&result.stderr));
             rest = &after[end + 1..];
         } else {
             out.push_str(&rest[start..]);
@@ -189,6 +208,11 @@ pub fn render(command: &Command, arguments: &str, project: &Path) -> Result<Stri
         }
     }
     Ok(out)
+}
+
+/// 保持原有 `render(command, arguments, project)` 簽名（零回歸）。
+pub fn render(command: &Command, arguments: &str, project: &Path) -> Result<String> {
+    render_with_shell(command, arguments, project, None)
 }
 
 #[cfg(test)]
@@ -270,6 +294,40 @@ mod tests {
         assert!(out.contains("Y=j k"), "{out}");
         assert!(out.contains("Z=b"), "{out}");
         assert_eq!(positional_placeholders("$1 and $10 and $2"), vec![1, 10, 2]);
+    }
+
+    #[test]
+    fn discover_commands_from_both_command_and_commands_dirs() {
+        let root = std::env::temp_dir().join(format!("jita-cmd-both-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("command")).unwrap();
+        std::fs::create_dir_all(root.join("commands")).unwrap();
+        std::fs::write(root.join("command/one.md"), "One $ARGUMENTS").unwrap();
+        std::fs::write(root.join("commands/two.md"), "Two $ARGUMENTS").unwrap();
+        let cmds = discover(&[root.clone()]).unwrap();
+        let names: Vec<&str> = cmds.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"one"), "command/ 應發現：{names:?}");
+        assert!(names.contains(&"two"), "commands/ 應發現：{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shell_override_and_combine_stdout_stderr() {
+        let dir = std::env::temp_dir().join(format!("jita-cmd-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd = Command {
+            name: "t".into(), description: String::new(), agent: None, model: None,
+            template: "OUT=!`echo HELLO; echo WORLD 1>&2`".into(), subagent: false,
+        };
+        // combineOutput：stdout 與 stderr 都進結果
+        let out = render_with_shell(&cmd, "", &dir, Some("bash")).unwrap();
+        assert!(out.contains("HELLO"), "stdout 應合併：{out}");
+        assert!(out.contains("WORLD"), "stderr 應合併：{out}");
+        // 默認 sh 仍可用（零回歸）
+        let out2 = render(&cmd, "", &dir).unwrap();
+        assert!(out2.contains("HELLO") && out2.contains("WORLD"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

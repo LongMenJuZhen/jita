@@ -2,7 +2,7 @@
 //! 与 GUI 的「多机」页一样复用 `jita-agent` 的注册表；不自己造状态。
 
 use anyhow::{Context, Result, bail};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 use crate::cli::{AgentCommand, DevCommand, PermissionCommand, SubtaskCommand};
@@ -342,6 +342,24 @@ pub fn run(command: AgentCommand) -> Result<()> {
             let cfg = jita_agent::config::AgentConfig::load(&project);
             let agent_ids: Vec<&String> = cfg.agents.keys().collect();
             let command_ids: Vec<&String> = cfg.commands.keys().collect();
+            // 文档 15 阶段 Q：命令级 agent/model 覆盖 + 命名源 hidden/description 作可见证据。
+            let command_overrides: Vec<Value> = cfg
+                .inline_commands()
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "name": c.name,
+                        "agent": c.agent,
+                        "model": c.model,
+                        "subagent": c.subagent,
+                    })
+                })
+                .collect();
+            let reference_catalog: Vec<Value> = cfg
+                .reference_catalog()
+                .into_iter()
+                .map(|(n, d, h)| json!({ "name": n, "description": d, "hidden": h }))
+                .collect();
             let reference_ids: Vec<&String> = cfg.references.keys().collect();
             // 文档 15 阶段 J：展示实际生效的 instructions（AGENTS.md 优先、
             // CLAUDE.md 回退、全局 ~/.claude/CLAUDE.md 回退），作为可见证据。
@@ -359,6 +377,8 @@ pub fn run(command: AgentCommand) -> Result<()> {
                     "global_permissions": cfg.permissions.as_ref().map(|r| r.len()).unwrap_or(0),
                     "inline_agents": agent_ids,
                     "inline_commands": command_ids,
+                    "command_overrides": command_overrides,
+                    "reference_catalog": reference_catalog,
                     "instructions": cfg.instructions,
                     "discovered_instructions": discovered,
                     "skills": cfg.skills,

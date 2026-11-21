@@ -19,6 +19,7 @@ cargo run -- agent list                        # 内置/自定义 agent、权限
 cargo run -- agent permission list             # 权限规则与待批准请求（allow/deny/reply）
 cargo run -- agent permission allow external_directory /tmp/x   # 批准工作区外目录访问
 cargo run -- agent permission check --action read --resource .env   # 只判定不询问（effects/allows/denied/unattended）
+cargo run -- agent config             # config.toml + 命令级 agent/model 覆盖 + 命名源 catalog
 cargo run -- agent subtask list --dir DIR      # task 工具登记的子任务（run 可真实起子会话）
 cargo run -- agent title --session S --dir DIR --model   # 用真实模型生成会话标题
 cargo run -- agent config                                  # config.toml 解析结果 + 实际生效的 instructions

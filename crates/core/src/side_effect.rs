@@ -294,32 +294,40 @@ impl RemoteState {
             .create(true)
             .append(true)
             .open(&self.path)?;
-        writeln!(file, "{}", json!({"op": op, "idempotency_key": idempotency_key}))?;
+        // 文档 02：一次 write_all 写完整行（O_APPEND 单次写原子），避免
+        // `writeln!`(write_fmt 多次 write) 在进程被 SIGKILL 时留下半行残缺帧。
+        let line = format!("{}\n", json!({"op": op, "idempotency_key": idempotency_key}));
+        file.write_all(line.as_bytes())?;
         file.sync_all()?;
         Ok(())
     }
 
-    pub fn already_done(&self, idempotency_key: &str) -> Result<bool> {
+    /// 逐行读 remote.log；损坏/半行的帧（SIGKILL 留下的未完成写入）跳过，
+    /// 对齐 `SessionLog` 的残缺帧容错——只有完整 JSON 才算「副作用已发生」。
+    fn entries(&self) -> Result<Vec<Value>> {
         if !self.path.exists() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
+        let mut out = Vec::new();
         for line in BufReader::new(File::open(&self.path)?).lines() {
-            let value: Value = serde_json::from_str(&line?)?;
-            if value.get("idempotency_key").and_then(Value::as_str) == Some(idempotency_key) {
-                return Ok(true);
+            let line = line?;
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                out.push(value);
             }
         }
-        Ok(false)
+        Ok(out)
     }
 
-    /// 每个幂等键出现的次数：验收「不重复 push / 不重复发消息」。
+    pub fn already_done(&self, idempotency_key: &str) -> Result<bool> {
+        Ok(self.entries()?.iter().any(|value| {
+            value.get("idempotency_key").and_then(Value::as_str) == Some(idempotency_key)
+        }))
+    }
+
+    /// 每个幂等键出现的次数：验收「不重复 push / 不重复发消息」；损坏行跳过。
     pub fn counts(&self) -> Result<BTreeMap<String, usize>> {
         let mut counts = BTreeMap::new();
-        if !self.path.exists() {
-            return Ok(counts);
-        }
-        for line in BufReader::new(File::open(&self.path)?).lines() {
-            let value: Value = serde_json::from_str(&line?)?;
+        for value in self.entries()? {
             if let Some(key) = value.get("idempotency_key").and_then(Value::as_str) {
                 *counts.entry(key.to_owned()).or_default() += 1;
             }
@@ -481,6 +489,27 @@ pub fn append_notification(dir: &Path, notification: &Notification) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_log_skips_torn_frames_from_killed_writers() {
+        let root = std::env::temp_dir().join(format!("jita-remote-torn-{}", std::process::id()));
+        let remote = RemoteState { path: root.join("remote.log") };
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // 一行完整 + 一行被 SIGKILL 打断的半行 + 一行完整
+        std::fs::write(
+            &remote.path,
+            "{\"op\":\"push\",\"idempotency_key\":\"ok1\"}\n{\"op\":\"push\",\"idempotency\n{\"op\":\"redo\",\"idempotency_key\":\"ok2\"}\n",
+        )
+        .unwrap();
+        let counts = remote.counts().unwrap();
+        assert_eq!(counts.get("ok1"), Some(&1), "完整行应计数：{counts:?}");
+        assert_eq!(counts.get("ok2"), Some(&1), "完整行应计数：{counts:?}");
+        assert_eq!(counts.len(), 2, "半行不应产生条目：{counts:?}");
+        assert!(remote.already_done("ok1").unwrap());
+        assert!(!remote.already_done("ok1-half").unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn remote_idempotency_lookup() {

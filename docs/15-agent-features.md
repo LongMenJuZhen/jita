@@ -21,7 +21,7 @@
 | `codemode`（阶段 L） | opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为**按调用计划逐个真实执行**工具（含命名空间子工具），结果随完成记录写日志 | `tools::codemode`（真实执行，非仅返回契约） |
 | 系统提示 | 环境信息 + instructions（`AGENTS.md` 优先、`CLAUDE.md` 回退、全局 `~/.claude/CLAUDE.md` 回退、`instruction` 配置 + config.instructions 路径/glob/URL、global 先渲染） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction`（`prefer_agents`/`discover_with_home`） / `config` |
 | 上下文 | compaction（压缩，含运行时自动压缩 auto/buffer/keep/background）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` / `CompactionSettings` / `compact_view`；`ProviderInference::infer` 请求边界折叠 |
-| 命令 | `/command` markdown：`description`、`agent`、`model`、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`!`shell`、@file；config.commands 内联定义 | `command` + `config::inline_commands`（GUI/CLI 合并） |
+| 命令 | `/command` markdown：`description`、`agent`/`model`（覆盖 switchAgent/switchModel）、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`$1..$N`（末位吞并）、无占位符自动追加 input、`!`shell`（按 `config.shell` 选 shell + combineOutput）、@file；`{command,commands}/**/*.md` + config.commands 内联定义 | `command`（双目录发现 / `render_with_shell` / 命令级覆盖）+ `config::inline_commands`（GUI/CLI 合并，`jita agent config` 的 `command_overrides` 可见） |
 | skills | `SKILL.md`（`name`、`description`）、`skill://` URI、`skill` 权限 | `skill` |
 | 引用 | `@file`、`@dir`、`@agent`、`@skill` 展开；config.references 命名 local/git 外部上下文源 | `reference::expand` / `expand_with_sources` / `config::reference_sources` |
 | todo | 会话内待办列表（pending/in_progress/completed/cancelled） | `todo` |
@@ -128,6 +128,18 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     的 rules/reason 写进 `permission_denied` 日志，并支持 `JITA_PERMISSION_UNATTENDED=
     allow|deny`；`jita agent permission check` 输出 effects/allows/denied/blocked/unattended
     作可见证据。保存规则 `always` 批量覆盖 request 全部资源（对齐 opencode）。
+17. **Q 命令系统细则（B4/B9）**：对照 opencode `core/config/plugin/command.ts` 与
+    `core/config/plugin/reference.ts`，补齐命令级 `agent`/`model` 覆盖（此前 `Command`
+    有字段但 GUI 从不接线——真缺口）：GUI `/` 命令下发时把 `cmd.agent` 覆盖 `agent_id`
+    （switchAgent）、`cmd.model` 经 `NodeHandle::start` 注入 `JITA_PROVIDER_MODEL`
+    （switchModel）；`render_with_shell` 按 `config.shell` 选 shell 并 combineOutput
+    （stdout+stderr）；`discover` 支持 `{command,commands}` 双目录 + decode 失败告警跳过。
+    `jita agent config` 输出 `command_overrides`/`reference_catalog` 作可见证据；
+    config.references 的 `~`/`$HOME` 展开 + `hidden`（不进补全）/`description` 接线。
+    附带修复验收可靠性：`RemoteState::execute` 改为单次 `write_all` 原子写整行、
+    `already_done`/`counts` 跳过被 SIGKILL 打断的半行残缺帧（对齐文档 02 残缺帧
+    容错）——此前全量并行跑时 M3 failover 偶发 `EOF while parsing`，连跑 2 次
+    `cargo test --workspace` 稳定全绿。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -162,7 +174,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–P）
+## 6. 实现状态与证据（阶段 A–Q）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -191,7 +203,9 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | formatter 全量对齐（阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项）、`config::tests`（3 项）；`jita agent config` 显示 27 个 `formatter_specs`（26 内置 + 自定义 marker，含 ruff/pint/air/uv/biome）；真窗口写后格式化 `demo.fmt` 含 `FORMATTED:ENV_OK`（environment 注入生效）、RESULT 含 `formatted` metadata；截图 `docs/story-shots/32` |
 | hooks 15 事件运行时全量触发（阶段 O） | `cargo test -p jita-agent hooks::tests`（6 项，含 `fire_standalone` 覆盖 4 个生命周期事件）、`cargo test -p jita --test agent_hooks`（4 项端到端：`SessionIdle` 出现在 `dev agent-run` 的 `hook_events` / title·summary·compact CLI fire 对应事件且 `hook_feedback` 非空 / `permission reply` fire `PermissionReplied` 属 permission 域 / 默认不写额外日志而 `JITA_AGENT_HOOKS=1` 时 `session.idle` 落盘 tui 可见）；真窗口截图 `docs/story-shots/33` |
 | 权限细则对齐（阶段 P，B3） | `cargo test -p jita-agent permission::tests`（13 项，含 5 项新增：多资源求值取最严、allows/assert_not_denied 不询问且 Blocked 带 rules/reason、Unattended 无人值守、ignoresCase）、`cargo test -p jita --test agent_permission`（3 项端到端：`permission check` 的 effects/allows/blocked/unattended / GDK deny 日志带结构化 Blocked.rules+reason / `JITA_PERMISSION_UNATTENDED=allow` 放行写外部文件、`=deny` 拒绝不留待批准）；真窗口截图 `docs/story-shots/34` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **233 passed / 0 failed**（`verify-milestones.sh all` exit=0，279 ok） |
+| 命令系统细则（阶段 Q，B4/B9） | `cargo test -p jita-agent command::tests`（8 项，含双目录发现、config.shell+combineOutput、`$N` 吞并等）+ `config::tests::reference_sources_expand_home_and_respect_hidden`（1 项：`~`/`$HOME` 展开、hidden 不进补全、description catalog）、`cargo test -p jita --test agent_command`（2 项端到端：命令级 agent=plan 覆盖拦下 write / model 覆盖进 provider 请求且 build 对照放行 / `jita agent config` 的 `command_overrides`/`reference_catalog` 可见）；真窗口截图 `docs/story-shots/35`（GUI 输入 `/deploy` 后状态栏 Build→Plan） |
+| 验收可靠性（阶段 Q） | `RemoteState::execute` 单次 `write_all` 原子写 + `entries()` 跳过被 SIGKILL 打断的残缺帧（文档 02 容错）；`jita-core side_effect::tests::remote_log_skips_torn_frames_from_killed_writers`（1 项）；修复 M3 failover 全量并行偶发 `EOF while parsing`，连跑 2 次 `cargo test --workspace` 稳定 239/0 |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **239 passed / 0 failed**（`verify-milestones.sh all` exit=0，285 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -262,4 +276,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   `tool_calls=0`——证明结构化拒绝（`Blocked`）在真实桌面可见、工具确实被拦下；
   `jita agent permission check` 的命令级证据见 `agent_permission` 端到端测试；
   截图 `docs/story-shots/34`。
+- **阶段 Q**：`$HOME/.config/jita/commands/deploy.md` 定义命令（`agent: plan`、
+  `` !`echo ...; echo ... 1>&2` ``），GUI composer 输入 `/deploy prod` 回车，状态栏从
+  **Build ⌘⇧A** 切换为 **Plan ⌘⇧A**、notice「任务已结束」——证明 `{command,commands}`
+  目录发现、命令级 `agent` 覆盖（switchAgent）在真实桌面可见、命令成功下发；命令渲染的
+  `config.shell`/combineOutput 与 model 覆盖由库层单测 + `agent_command` 端到端验证
+  （脚本模式不把 prompt 写进 `*.hlog`，属既有行为）；截图 `docs/story-shots/35`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

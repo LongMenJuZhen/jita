@@ -199,6 +199,8 @@ impl NodeHandle {
         provider: bool,
         task: &str,
         agent_id: &str,
+        // 文档 15 阶段 Q：命令级 `model` 覆盖（opencode switchModel）。
+        model_override: Option<&str>,
     ) -> Result<()> {
         self.stop();
         std::fs::create_dir_all(&self.dir)?;
@@ -223,6 +225,9 @@ impl NodeHandle {
         .env("JITA_AGENT", agent_id)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+        if let Some(m) = model_override {
+            cmd.env("JITA_PROVIDER_MODEL", m);
+        }
         if provider {
             cmd.arg("--provider");
         }

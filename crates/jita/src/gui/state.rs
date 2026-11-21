@@ -712,6 +712,9 @@ fn submit(state: &mut State) -> Task<Message> {
     if task.is_empty() {
         return Task::none();
     }
+    // 文档 15 阶段 Q：命令级 agent/model 覆盖（对齐 opencode switchAgent/switchModel）。
+    let mut command_agent: Option<String> = None;
+    let mut command_model: Option<String> = None;
     let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // 文档 15 阶段 H：config.toml 的内联命令 / 命名引用源
     let agent_config = jita_agent::config::AgentConfig::load(&project);
@@ -734,13 +737,21 @@ fn submit(state: &mut State) -> Task<Message> {
                     commands.push(c);
                 }
                 match commands.iter().find(|c| c.name == name) {
-                    Some(cmd) => match jita_agent::command::render(cmd, &arguments, &project) {
-                        Ok(rendered) => task = rendered,
-                        Err(e) => {
-                            state.notice = Some(format!("命令 /{name} 渲染失败：{e}"));
-                            return Task::none();
+                    Some(cmd) => {
+                        // 文档 15 阶段 Q：命令级 switchAgent / switchModel + config.shell
+                        command_agent = cmd.agent.clone();
+                        command_model = cmd.model.clone();
+                        let rendered = jita_agent::command::render_with_shell(
+                            cmd, &arguments, &project, agent_config.shell.as_deref(),
+                        );
+                        match rendered {
+                            Ok(rendered) => task = rendered,
+                            Err(e) => {
+                                state.notice = Some(format!("命令 /{name} 渲染失败：{e}"));
+                                return Task::none();
+                            }
                         }
-                    },
+                    }
                     None => {
                         state.notice = Some(format!("未知命令 /{name}"));
                         return Task::none();
@@ -775,11 +786,22 @@ fn submit(state: &mut State) -> Task<Message> {
     let session = state.selected.clone().unwrap();
     let workspace = workspace_for(state, &session);
     let provider = state.configured();
+    // 文档 15 阶段 Q：命令级 agent 覆盖优先于 @ 提及（opencode switchAgent）。
+    if let Some(a) = &command_agent {
+        if state.agent_registry.get(a).is_some() {
+            state.agent_id = a.clone();
+        }
+    }
     let agent_id = state.agent_id.clone();
-    match state
-        .node
-        .start(&session, &workspace, 6, provider, &task, &agent_id)
-    {
+    match state.node.start(
+        &session,
+        &workspace,
+        6,
+        provider,
+        &task,
+        &agent_id,
+        command_model.as_deref(),
+    ) {
         Ok(()) => {
             state.draft.clear();
             state.slash_hint = false;

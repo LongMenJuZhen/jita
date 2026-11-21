@@ -224,3 +224,17 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 补充可见证据（已通过）：`cargo test -p jita-agent permission::tests`（13 项，含 5 项新增：`effects_for_evaluates_all_resources_not_just_first` 多资源求值取最严 / `allows_and_assert_not_denied_never_ask` 只判定不询问且 Blocked 带 rules+reason / `unattended_rules_settle_asks_without_a_user` 无人值守 / `evaluate_many_case_respects_ignore_case` darwin 大小写 / 原有 8 项零回归）、`cargo test -p jita --test agent_permission`（3 项端到端：`permission_check_reports_effects_allows_and_unattended` 命令输出 effects/allows/assert_not_denied/blocked/unattended / `gdk_deny_logs_structured_blocked_rules` GDK 拒绝日志带结构化 rules+reason / `unattended_settles_external_directory_ask` `JITA_PERMISSION_UNATTENDED=allow` 放行且外部文件真实写入、`=deny` 拒绝不留待批准、默认 ask 挂住）、`cargo test --workspace` 233/0、`verify-milestones.sh all` exit=0（279 ok）、M0 小模型真实通过（非跳过）、wasm release 1.7M、无头构建无 iced/wgpu。
 
 > 说明：阶段 P 对照 v2.3.0 `core/permission.ts`（会话间参考仓库被清理，已用 webfetch 重新取回全文核对）补齐 B3 纯逻辑细则并接入运行时与 CLI。`permission.evaluate` plugin hook 改写 effect、saved 按 projectID、CorrectedError/DeclinedError 精细分流、同批 pending 批量放行等因 jita「`*.hlog` 会话真相 + goose 推理循环 + 单机离线」架构不同，在 docs/15 第 6 节如实列为有意保留的差异，不谎称接线。
+
+## agent 阶段 Q 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-Q-gui/home`，会话目录 `/tmp/jita-Q-gui/sessions`：`$HOME/.config/jita/commands/deploy.md` 定义命令 `agent: plan`，`config.toml` 设 `shell = bash`）。截图见 `docs/story-shots/35`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| Q1 命令级 agent 覆盖（switchAgent） | `launch_app`（带该 sessions 目录）→ `focus_window` → 点击 composer → `keyboard_type "/deploy prod"` → `Return` | composer 输入 `/deploy prod` 后状态栏从 **Build ⌘⇧A** 切换为 **Plan ⌘⇧A**、notice「任务已结束」、此前「未知命令 /deploy」消失——证明 `{command,commands}` 目录发现 + 命令级 `agent: plan` 覆盖真实生效、命令成功下发（GUI `submit` 把 `cmd.agent` 覆盖 `agent_id`、`cmd.model` 注入 `JITA_PROVIDER_MODEL`） | `35-command-agent-override.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent command::tests`（8 项：双目录 `{command,commands}` 发现、`render_with_shell` 按 config.shell 选 shell + combineOutput stdout/stderr、`$1..$N` 末位吞并、`$10` 不误伤、无占位符追加 input）、`config::tests::reference_sources_expand_home_and_respect_hidden`（1 项：`~`/`$HOME` 展开、hidden 不进补全、description catalog）、`cargo test -p jita --test agent_command`（2 项端到端：`command_agent_and_model_overrides_take_effect` 命令级 agent=plan 拦下 write（build 对照放行）、model 覆盖进 provider 请求 `/ config_reports_command_overrides_and_reference_catalog` 命令覆盖声明与命名源 catalog 可见）、`cargo test --workspace` 239/0（连跑 2 次稳定）、`verify-milestones.sh all` exit=0（285 ok）、M0 小模型真实通过（非跳过）、wasm release 1.7M、无头构建无 iced/wgpu。
+
+> 说明：阶段 Q 补齐 B4 命令系统细则（命令级 agent/model 覆盖、config.shell、combineOutput、双目录发现）与 B9 的 config.references `~` 展开/hidden/description。脚本模式不把 `JITA_PROVIDER_PROMPT` 写进 `*.hlog`（既有 GDK 行为），故命令渲染的 shell 输出由库层单测 + CLI 端到端验证，真窗口证据聚焦 agent 覆盖切换（Build→Plan）。命令 subagent 分支创建真实子会话、`!shell` 并发 2、`joinLegacyVariant`、gray-matter 容错等因 jita 架构不同属有意保留（详见 docs/15 第 6 节）。
+
+> 验收可靠性补充：全量并行时 `m3_failover_never_duplicates_push_or_message`（24 个子进程随机 SIGKILL）偶发 `EOF while parsing an object`——根因是 `RemoteState::execute` 用 `writeln!`（`write_fmt` 多次 write）被 kill 时留下半行 JSON，而 `counts`/`already_done` 逐行 `from_str?` 遇残缺帧即报错。已改为单次 `write_all` 写完整行（O_APPEND 单次写原子）+ 解析时跳过损坏行（对齐 `SessionLog` 残缺帧容错），加 `remote_log_skips_torn_frames_from_killed_writers` 单测；修复后全量连跑 2 次 239/0 稳定。这是文档 02「无论 kill -9 落在哪一步都不重复 push」的真实健壮性修复，不只是测试问题。

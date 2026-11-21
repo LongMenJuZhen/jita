@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::command::Command;
 use crate::definition::{AgentInfo, AgentMode};
 use crate::instruction::InstructionFile;
-use crate::permission::{PermissionEffect, PermissionRule, Ruleset};
+use crate::permission::{PermissionEffect, PermissionRule, Ruleset, expand_home};
 use crate::tools::SkillInfo;
 
 /// 内联 agent 定义（对齐 `schema/config/agent.ts` + v1 字段）。
@@ -89,6 +89,22 @@ impl ReferenceEntry {
             ReferenceEntry::Path(p) => Some(p),
             ReferenceEntry::Local { path, .. } => Some(path),
             ReferenceEntry::Git { .. } => None,
+        }
+    }
+
+    /// 文档 15 阶段 Q：hidden 源不进补全（对齐 opencode reference 的 hidden）。
+    pub fn is_hidden(&self) -> bool {
+        match self {
+            ReferenceEntry::Local { hidden, .. } => hidden.unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// 文档 15 阶段 Q：命名源的描述（展开进上下文/列表时可见）。
+    pub fn ref_description(&self) -> Option<&str> {
+        match self {
+            ReferenceEntry::Local { description, .. } => description.as_deref(),
+            _ => None,
         }
     }
 }
@@ -335,13 +351,34 @@ impl AgentConfig {
     }
 
     /// 命名 references → 本地绝对路径（相对路径按 project 解析）。
+    /// 文档 15 阶段 Q：`~` / `$HOME` 展开（对齐 opencode `core/config/plugin/reference.ts`
+    /// 的 `~/` 展开）；`hidden = true` 的源不进补全列表。
     pub fn reference_sources(&self, project: &Path) -> BTreeMap<String, PathBuf> {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         self.references
             .iter()
             .filter_map(|(name, entry)| {
+                if entry.is_hidden() {
+                    return None;
+                }
                 let p = entry.local_path()?;
-                let path = PathBuf::from(p);
+                let expanded = expand_home(p, &home);
+                let path = PathBuf::from(expanded);
                 Some((name.clone(), if path.is_absolute() { path } else { project.join(path) }))
+            })
+            .collect()
+    }
+
+    /// 文档 15 阶段 Q：全部命名源（含 hidden）及其描述，供 `jita agent config` 展示。
+    pub fn reference_catalog(&self) -> Vec<(String, Option<String>, bool)> {
+        self.references
+            .iter()
+            .map(|(name, e)| {
+                (
+                    name.clone(),
+                    e.ref_description().map(str::to_owned),
+                    e.is_hidden(),
+                )
             })
             .collect()
     }
@@ -505,6 +542,39 @@ pub fn fetch_text(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_sources_expand_home_and_respect_hidden() {
+        let cfg: AgentConfig = toml::from_str(
+            r#"
+[references.docs]
+path = "~/docs"
+
+[references.secret]
+path = "$HOME/secret"
+hidden = true
+description = "内部资料"
+
+[references.vendor]
+path = "vendor/lib"
+hidden = false
+"#,
+        )
+        .unwrap();
+        // 用当前进程的 HOME（不 set_var，避免污染并行测试）
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let project = PathBuf::from("/proj");
+        let src = cfg.reference_sources(&project);
+        assert_eq!(src.get("docs"), Some(&home.join("docs")));
+        assert_eq!(src.get("vendor"), Some(&PathBuf::from("/proj/vendor/lib")));
+        // hidden 源不进补全
+        assert!(!src.contains_key("secret"));
+        // catalog 含 hidden 与描述
+        let cat = cfg.reference_catalog();
+        let secret = cat.iter().find(|(n, _, _)| n == "secret").unwrap();
+        assert_eq!(secret.1.as_deref(), Some("内部资料"));
+        assert_eq!(secret.2, true);
+    }
 
     #[test]
     fn tool_output_max_bytes_drives_char_limit() {
