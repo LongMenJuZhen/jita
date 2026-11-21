@@ -7,11 +7,12 @@
 
 ## 先读
 
-1. `docs/01-overview.md`：目标与非目标、术语、总体架构、组件划分。
-2. `docs/10-services.md`：框架与服务两层、服务契约。
-3. `docs/02-session-and-failover.md`：会话日志、检查点、租约、自动替补、外部副作用与重做规则。这是正确性的核心。
-4. `docs/07-milestones.md`：按 M0 → M5 的顺序实现，每步先过验收门槛再进入下一步。
-5. `docs/11-restructure-plan.md`：仓库结构与入口的重整方案（已执行完毕）。
+1. `docs/00-principles.md`：定位与三条设计原则（可靠、速度、面向 agent 的接口），取舍时按它判断。
+2. `docs/01-overview.md`：目标与非目标、术语、总体架构、组件划分。
+3. `docs/10-services.md`：框架与服务两层、服务契约。
+4. `docs/02-session-and-failover.md`：会话日志、检查点、租约、自动替补、外部副作用与重做规则。这是正确性的核心。
+5. `docs/07-milestones.md`：按 M0 → M5 的顺序实现，每步先过验收门槛再进入下一步。
+6. `docs/11-restructure-plan.md`：仓库结构与入口的重整方案（已执行完毕）。
 
 做客户端时以 `docs/09-ui.md` 和 `docs/ui/mockups/tokens.css` 为准，界面稿在 `docs/ui/`。其余文档（03/04/05/06/08）按需查阅。设计和实现冲突时，先改文档并说明理由，不要让代码悄悄偏离文档。
 
@@ -23,6 +24,8 @@
 - 会话内容、工作区快照、浏览器状态、凭据只在节点之间点对点同步，不能经 Cloudflare 存储。
 - 单机必须完整可用：不配置 Cloudflare、断网时，除云端模型和替补外全部功能正常。Cloudflare 只在多机时需要。
 - 框架核心（`jita-core`）不依赖任何具体服务，尤其不依赖 goose；goose 只出现在 `jita-session`。
+- 每个工具调用都有截止时间，超时、断连返回结构化错误，不能让会话无限等待。
+- GUI、TUI、MCP 共用 `crates/protocol` 里的一套操作定义，不为某个外壳单独写操作逻辑。
 - 仲裁逻辑（`jita-arbiter`：租约状态机、epoch、名册、单机本地仲裁 + SQLite）不依赖运行时，单机编进 `jita`、多机编译成 WASM（`jita-worker`）。
 - 每个里程碑的验收门槛要做成可自动运行的测试（故障注入：`kill -9`、断网、重启 coordinator），按测试名前缀 `m0_`…`m5_` 分组，入口 `scripts/verify-milestones.sh`。
 - agent 功能对照 opencode 见 `docs/15-agent-features.md`：`jita-agent` 提供内置/自定义 agent、权限闸门、工具注册表、system prompt、@ 引用、命令、skills、压缩/标题/摘要、hooks、MCP；`jita agent list|show|tools|run|title|summary|compact`，GUI 里 `Ctrl+Shift+A` 切换、Tab 循环切换、`@` 补全、权限/todo/hooks 卡片；agent 级 `model/temperature/top_p/steps` 覆盖 provider，hooks 在 GDK `call()` 里真实触发；`jita agent permission …`（once/always/reject 持久化）、`jita agent subtask …`（真实子会话）、`title/summary/compact --model`（接真实模型）；`config.toml`（内联 agents/命令、额外 instructions/skills/references、全局权限、formatter/LSP、`jita agent config`）、写后格式化、stdio LSP 诊断客户端与 `lsp-diagnostics` 工具；8 域 hooks 事件总线（域过滤注册/触发）、运行时自动压缩（provider 请求边界折叠、脚本零回归、config.compaction 驱动）；instruction 发现语义对齐 opencode（AGENTS.md 优先 / CLAUDE.md 回退 / 全局 `~/.claude/CLAUDE.md` 回退 / global 先渲染 / `jita agent config` 的 `discovered_instructions` 可见证据）；`external_directory` 路径权限动作接线（越界路径默认询问、批准后放行、`~`/`$HOME` 展开、`safe_path` 越界拦截、option 透传）；工具族真实化（worktree/artifact/automation/mcp 精确名子工具做真实动作，非契约返回）、
