@@ -11,6 +11,7 @@ use jita_agent::permission::{
     self, PermissionEffect, PermissionGate, PermissionRequest, PermissionRule, Reply,
 };
 use jita_agent::tools::Registry as ToolRegistry;
+use jita_agent::hooks::{self, HookEvent};
 
 fn load(project: &Path) -> AgentRegistry {
     // 文档 15 阶段 H：CLI 与运行时一致，应用 config.toml 的内联 agents /
@@ -235,6 +236,8 @@ pub fn run(command: AgentCommand) -> Result<()> {
             let first = messages.first().map(String::as_str).unwrap_or("");
             let prompt = jita_agent::session::title_prompt(first);
             let g = generate(model, &prompt, &jita_agent::session::title_from(first))?;
+            // 文档 15 阶段 O：标题生成是真实运行时动作，触发 TitleGenerated hook。
+            let hk = hooks::fire_standalone(&HookEvent::TitleGenerated { title: g.text.clone() });
             println!(
                 "{}",
                 json!({
@@ -244,6 +247,9 @@ pub fn run(command: AgentCommand) -> Result<()> {
                     "model": g.model,
                     "error": g.error,
                     "prompt": prompt,
+                    "hook_events": [hk.event],
+                    "hook_domain": hk.domain,
+                    "hook_feedback": hk.feedback,
                 })
             );
             Ok(())
@@ -252,6 +258,10 @@ pub fn run(command: AgentCommand) -> Result<()> {
             let messages = log_messages(&dir, &session)?;
             let prompt = jita_agent::session::summary_prompt(&messages);
             let g = generate(model, &prompt, &jita_agent::session::summary_from(&messages))?;
+            // 文档 15 阶段 O：摘要生成触发 SummaryGenerated hook。
+            let hk = hooks::fire_standalone(&HookEvent::SummaryGenerated {
+                chars: g.text.chars().count(),
+            });
             println!(
                 "{}",
                 json!({
@@ -261,6 +271,9 @@ pub fn run(command: AgentCommand) -> Result<()> {
                     "model": g.model,
                     "error": g.error,
                     "prompt": prompt,
+                    "hook_events": [hk.event],
+                    "hook_domain": hk.domain,
+                    "hook_feedback": hk.feedback,
                 })
             );
             Ok(())
@@ -274,6 +287,10 @@ pub fn run(command: AgentCommand) -> Result<()> {
             let messages = log_messages(&dir, &session)?;
             let prompt = jita_agent::session::compaction_prompt(&messages);
             let g = generate(model, &prompt, &jita_agent::session::compact(&messages, max_chars))?;
+            // 文档 15 阶段 O：手动压缩也触发 Compacted hook（provider 运行时压缩已触发）。
+            let hk = hooks::fire_standalone(&HookEvent::Compacted {
+                chars: g.text.chars().count(),
+            });
             println!(
                 "{}",
                 json!({
@@ -283,6 +300,9 @@ pub fn run(command: AgentCommand) -> Result<()> {
                     "model": g.model,
                     "error": g.error,
                     "prompt": prompt,
+                    "hook_events": [hk.event],
+                    "hook_domain": hk.domain,
+                    "hook_feedback": hk.feedback,
                 })
             );
             Ok(())
@@ -548,6 +568,7 @@ fn run_permission(command: PermissionCommand) -> Result<()> {
                     .unwrap_or_default(),
                 message: perm["message"].as_str().unwrap_or("").to_owned(),
             };
+            let reply_label = reply.clone();
             let reply = match reply.as_str() {
                 "once" => Reply::Once,
                 "always" => Reply::Always,
@@ -556,9 +577,22 @@ fn run_permission(command: PermissionCommand) -> Result<()> {
             };
             let mut gate = PermissionGate::with_saved(vec![], permission::load_saved(&path));
             let decision = gate.reply_persist(&req, reply, &path)?;
+            // 文档 15 阶段 O：权限回复触发 PermissionReplied hook。
+            let hk = hooks::fire_standalone(&HookEvent::PermissionReplied {
+                action: req.action.clone(),
+                resource: req.resources.join(","),
+                reply: reply_label.clone(),
+            });
             println!(
                 "{}",
-                json!({ "id": id, "reply": reply, "decision": format!("{decision:?}") })
+                json!({
+                    "id": id,
+                    "reply": reply_label,
+                    "decision": format!("{decision:?}"),
+                    "hook_events": [hk.event],
+                    "hook_domain": hk.domain,
+                    "hook_feedback": hk.feedback,
+                })
             );
             Ok(())
         }

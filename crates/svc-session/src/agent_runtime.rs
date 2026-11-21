@@ -115,6 +115,8 @@ impl AgentRuntime {
         let gate = PermissionGate::with_saved(rules, saved);
         let compaction = config.compaction_settings();
         let mut hooks = HookBus::with_defaults();
+        // 文档 15 阶段 O：会话/权限生命周期事件（SessionIdle 等）也要有可见反馈。
+        hooks.add(Box::new(jita_agent::hooks::LifecycleHook));
         let hooks_to_log = std::env::var("JITA_AGENT_HOOKS").is_ok();
         if hooks_to_log {
             hooks.add(Box::new(VerboseHook));

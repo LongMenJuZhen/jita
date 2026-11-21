@@ -62,8 +62,11 @@ agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 
 
 自动压缩在 `config.toml` 的 `[compaction]`（`auto`/`max_chars`/`buffer`/`keep`/
 `background`）或 `JITA_COMPACT_AUTO=1` 开启后，于「发给模型的请求」边界折叠上下文，
-脚本模式与会话日志不受影响（默认关闭）。hooks 为 8 域事件总线，
-`JITA_AGENT_HOOKS=1` 可在时间线看到反馈行。
+脚本模式与会话日志不受影响（默认关闭）。hooks 为 8 域 15 事件总线，全部事件在真实
+动作发生时触发：11 个在 GDK/模型请求循环、`SessionIdle` 在会话结束、
+`TitleGenerated`/`SummaryGenerated`/`Compacted`/`PermissionReplied` 在对应 CLI 命令
+（命令输出 `hook_events`/`hook_feedback` 可见）；`JITA_AGENT_HOOKS=1` 时在时间线看到
+反馈行（含会话结束的「进入空闲」）。
 
 会话目录默认 `~/jita/sessions`（`JITA_SESSIONS_DIR` 可覆盖）。
 

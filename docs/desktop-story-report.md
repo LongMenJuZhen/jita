@@ -200,3 +200,15 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 补充可见证据（已通过）：`cargo test -p jita-agent formatter::tests`（7 项：26 个内置数量、`FormatterEnable` 条件类型与 `BUN_BE_BUN`、`ConfigContains` 的 findUp 依赖探测、`ConfigFiles`/`Any` 组合、environment 传给格式化器进程、真实 rustfmt 就地格式化、disabled/缺命令跳过）、`config::tests`（`FormatterSpec` 新增 `enable`/`environment` 字段 serde default 零回归）、`cargo test --workspace` 221/0、`verify-milestones.sh all` exit=0（267 ok）、wasm release 1.7M、无头构建无 iced/wgpu、M0 小模型真实通过（非跳过）。
 
 > 说明：阶段 N 把对照表声称的「内置 11 个 formatter」升级为**精确对齐 opencode `core/formatter/builtins.ts` 的 26 个**，并实现 opencode 的条件启用语义（`FormatterEnable`：findUp 配置文件 / `package.json` 依赖 / `--help` 探测 / `Any` 组合）与 per-entry `environment`（`BUN_BE_BUN=1`）。opencode 用 Effect + npm.which + findUp 实现，jita 用纯本地文件/命令探测近似（不引入 JS 运行时 / npm 生态），差异在 docs/15 第 5 节如实说明。
+
+## agent 阶段 O 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-O-gui/home`，会话目录 `/tmp/jita-O-gui/sessions`：`JITA_AGENT_HOOKS=1` 跑 3 步脚本会话）。截图见 `docs/story-shots/33`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| O1 hooks 生命周期事件运行时触发 | `launch_app`（带该 sessions 目录）→ `focus_window` → `screenshot` | GUI 时间线渲染 3 组 `· write_file gdk-step-*.txt → 11 bytes` 工具行 + 3 行 `hooks · [hook] tool.before / tool.after` 反馈行，末行 **`hooks · 会话 s1 进入空闲`**——证明此前只在枚举/单测的 `SessionIdle` 事件在真实运行时 fire、落盘（ClientInstruction `session.idle`）并在真实桌面可见；`dev agent-run` 的 `hook_events` 20 条含 `SessionIdle` | `33-hooks-lifecycle-events.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（6 项，含 `fire_standalone_covers_lifecycle_events_with_feedback` 覆盖 4 个生命周期事件 + LifecycleHook 反馈）、`cargo test -p jita --test agent_hooks`（4 项端到端：`session_idle_fires_at_end_of_gdk_loop` / `title_summary_compact_cli_fire_lifecycle_hooks`（三个 CLI 动作 `hook_events` 含对应事件、`hook_domain=session`、`hook_feedback` 非空）/ `permission_reply_fires_permission_replied_hook`（`hook_domain=permission`、事件带 `external_directory`）/ `session_idle_feedback_is_logged_only_when_hooks_enabled`（默认不写额外日志、`JITA_AGENT_HOOKS=1` 时 `session.idle` 落盘 tui 可见））、`cargo test --workspace` 226/0、`verify-milestones.sh all` exit=0（273 ok）、M0 小模型真实通过（非跳过）、wasm release 1.7M、无头构建无 iced/wgpu。
+
+> 虚标修复说明：对照表此前声称「8 域 15 事件 hooks 运行时触发」，但 `PermissionReplied`/`SessionIdle`/`TitleGenerated`/`SummaryGenerated` 只存在于 `HookEvent` 枚举与单测、运行时从不 fire。阶段 O 在真实动作发生时补齐接线（GDK 会话循环结束 + 对应 CLI 命令），让 15 个事件全部运行时触发且有可见证据；默认不写额外日志（M0–M5 的 final_seq 不变），`JITA_AGENT_HOOKS=1` 时反馈落盘供 GUI/tui 观察。live session 中途断开过，已用 `session_connect` 重连完成验收。

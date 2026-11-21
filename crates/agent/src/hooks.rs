@@ -118,6 +118,50 @@ impl Hook for DefaultHook {
     }
 }
 
+/// 文档 15 阶段 O：会话/权限生命周期 hook。给此前只存在于枚举/单测的 4 个事件
+/// （PermissionReplied / SessionIdle / TitleGenerated / SummaryGenerated）产出可见反馈，
+/// 对齐 opencode 的 plugin 回调。运行时与独立 CLI 命令都用同一个 hook。
+pub struct LifecycleHook;
+
+impl Hook for LifecycleHook {
+    fn on_event(&self, event: &HookEvent) -> Option<String> {
+        match event {
+            HookEvent::PermissionReplied { action, resource, reply } => {
+                Some(format!("权限回复 {action}/{resource}：{reply}"))
+            }
+            HookEvent::SessionIdle { session_id } => {
+                Some(format!("会话 {session_id} 进入空闲"))
+            }
+            HookEvent::TitleGenerated { title } => Some(format!("标题已生成：{title}")),
+            HookEvent::SummaryGenerated { chars } => {
+                Some(format!("摘要已生成（{chars} 字符）"))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// 文档 15 阶段 O：独立 CLI 命令（title/summary/compact/permission reply）不在
+/// GDK 会话循环里，但真实动作发生时也应触发对应 hook 事件。返回结构化记录供命令
+/// 输出作可见证据（事件名 / 域 / 全部注册 hook 的反馈）。
+#[derive(Clone, Debug)]
+pub struct StandaloneHook {
+    pub event: String,
+    pub domain: String,
+    pub feedback: Vec<String>,
+}
+
+pub fn fire_standalone(event: &HookEvent) -> StandaloneHook {
+    let mut bus = HookBus::with_defaults();
+    bus.add(Box::new(LifecycleHook));
+    let feedback = bus.fire(event);
+    StandaloneHook {
+        event: format!("{event:?}"),
+        domain: event.domain().as_str().to_owned(),
+        feedback,
+    }
+}
+
 struct Registered {
     /// None = 订阅所有域（等价于 opencode 未指定 providerID 的全局回调）
     domain: Option<HookDomain>,
@@ -187,6 +231,24 @@ impl HookBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fire_standalone_covers_lifecycle_events_with_feedback() {
+        let cases = [
+            (HookEvent::PermissionReplied {
+                action: "read".into(), resource: "*.env".into(), reply: "once".into(),
+            }, "PermissionReplied"),
+            (HookEvent::SessionIdle { session_id: "s1".into() }, "SessionIdle"),
+            (HookEvent::TitleGenerated { title: "t".into() }, "TitleGenerated"),
+            (HookEvent::SummaryGenerated { chars: 12 }, "SummaryGenerated"),
+        ];
+        for (ev, needle) in cases {
+            let hk = fire_standalone(&ev);
+            assert!(hk.event.contains(needle), "{}", hk.event);
+            assert!(!hk.domain.is_empty());
+            assert!(!hk.feedback.is_empty(), "{needle} 应有可见反馈");
+        }
+    }
 
     #[test]
     fn default_hook_gives_feedback_for_permission_and_compaction() {

@@ -560,6 +560,8 @@ pub struct GdkReport {
     pub final_seq: u64,
     pub messages: usize,
     pub tool_calls: usize,
+    /// 文档 15 阶段 O：本次会话 HookBus 触发的事件日志（运行时触发的可见证据）
+    pub hook_events: Vec<String>,
 }
 
 /// 用 GDK 的 `StateMachine::run` 驱动 M0 循环。
@@ -692,6 +694,21 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         .run(runtime.as_ref(), &cfg.session_id, &emitter)
         .await?;
 
+    // 文档 15 阶段 O：会话循环结束 → SessionIdle（对齐 opencode session.idle）。
+    // 默认只记录到 HookBus.event_log（不写日志，M0–M5 的 final_seq 不变）；
+    // JITA_AGENT_HOOKS=1 时把反馈作为 ClientInstruction 落盘，GUI/tui 可见。
+    let idle_fb = agent_runtime.fire_hook(&HookEvent::SessionIdle {
+        session_id: cfg.session_id.clone(),
+    });
+    if agent_runtime.hooks_to_log && !idle_fb.is_empty() {
+        let mut log = runtime.log.lock().unwrap();
+        log.append(
+            RecordKind::ClientInstruction,
+            json!({ "hook": { "tool": "session.idle", "feedback": idle_fb } }),
+            |_| {},
+        )?;
+    }
+
     let rp = session_log::replay(&runtime.log_path)?;
     Ok(GdkReport {
         recovered_records,
@@ -706,6 +723,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
             .iter()
             .filter(|r| r.kind == RecordKind::ToolResult)
             .count(),
+        hook_events: agent_runtime.hooks.event_log(),
     })
 }
 

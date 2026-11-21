@@ -26,7 +26,7 @@
 | 引用 | `@file`、`@dir`、`@agent`、`@skill` 展开；config.references 命名 local/git 外部上下文源 | `reference::expand` / `expand_with_sources` / `config::reference_sources` |
 | todo | 会话内待办列表（pending/in_progress/completed/cancelled） | `todo` |
 | MCP | MCP servers → 工具与资源 | `mcp` |
-| hooks | `tool.execute.before/after`、permission、compaction、title；`session`/`tool`/`permission`/`shell`/`aisdk` 等域与域过滤注册 | `hooks`（8 域 15 事件，`HookDomain`/`register`/`has`/`fire`）+ GDK/provider 运行时触发 |
+| hooks | `tool.execute.before/after`、permission、compaction、title、`session.idle`；`session`/`tool`/`permission`/`shell`/`aisdk` 等域与域过滤注册 | `hooks`（8 域 15 事件，`HookDomain`/`register`/`has`/`fire`）+ **15 事件全量运行时触发**：11 个在 GDK/provider、`SessionIdle` 在会话循环结束、`TitleGenerated`/`SummaryGenerated`/`Compacted`/`PermissionReplied` 在对应 CLI 动作；`GdkReport.hook_events` / 命令输出 `hook_events`/`hook_feedback` 可见 |
 | 模型 | agent 级 `model`/`variant`/`temperature`/`top_p`、`request` headers/body | `definition` + `jita-session::provider` |
 | 输出 | 截断、metadata、diff | `tools::ToolResult` |
 | 写后格式化 | `core/formatter/builtins.ts` **26 个**内置格式化器，按扩展名匹配 + 条件启用（findUp `package.json` 依赖 / `biome.json` / `.clang-format` / `.ocamlformat` / `composer.json` / `ruff.toml`、`air`/`uv` 的 `--help` 探测）+ `BUN_BE_BUN` environment + `$FILE` 模板，写后自动跑 | `formatter`（内置 26 个 + `FormatterEnable` 条件）+ `tools::fs` 的 `format_written`，由 `config.formatter` 每条目 `disabled`/`command`/`extensions`/`environment` 覆盖 |
@@ -112,6 +112,14 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     （`FormatterEnable`：`Executable` / `ConfigFiles` findUp / `ConfigContains` 依赖探测 /
     `HelpContains` / `HelpSucceeds` / `Any` 组合）+ per-entry `environment`（`BUN_BE_BUN=1`）
     传给格式化器进程；`FormatterSpec` 补 `enable`/`environment` 字段（serde default 零回归）。
+15. **O hooks 15 事件运行时全量触发**：对照表此前声称「15 事件运行时触发」是虚标——
+    `PermissionReplied`/`SessionIdle`/`TitleGenerated`/`SummaryGenerated` 只在枚举与单测、
+    运行时从不 fire。阶段 O 补齐接线：`run_gdk` 会话循环结束 fire `SessionIdle`；
+    `jita agent title/summary/compact` fire `TitleGenerated`/`SummaryGenerated`/`Compacted`、
+    `jita agent permission reply` fire `PermissionReplied`（`hooks::fire_standalone` 独立入口）；
+    新增 `LifecycleHook` 给这 4 类事件可见反馈。`GdkReport.hook_events` 与命令输出
+    `hook_events`/`hook_domain`/`hook_feedback` 作可见证据；默认不写额外日志（M0–M5
+    final_seq 不变），`JITA_AGENT_HOOKS=1` 时 `SessionIdle` 反馈落盘，tui/GUI 可见。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -146,7 +154,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–N）
+## 6. 实现状态与证据（阶段 A–O）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -173,7 +181,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 纯本地 config 能力接线 + 命令模板细则（阶段 M） | `cargo test -p jita-agent command::tests`（6 项：`$N` 吞并、无占位符追加、`$10` 不误伤等）+ `config::tests::tool_output_max_bytes_drives_char_limit`（1 项）+ `tools::tests::output_is_truncated`（截断落盘 `output_path`）、`cargo test -p jita --test agent_share`（2 项端到端：share 导出 HTML/JSON 链完整不上传云端 / `config.tool_output.max_bytes=40` 驱动截断并落盘 301 字节完整输出）；真窗口截图 `docs/story-shots/31` |
 | 验收可靠性（阶段 M） | `verify-milestones.sh` 的 M0 门槛加 `--test-threads=1`：两个真实模型（Ollama）测试并发会抢同一个本地模型、小模型偶发不产生 tool_call 导致偶发 FAILED；串行后连续复跑 `all` 稳定 `exit=0 / 267 ok / 0 FAILED` |
 | formatter 全量对齐（阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项）、`config::tests`（3 项）；`jita agent config` 显示 27 个 `formatter_specs`（26 内置 + 自定义 marker，含 ruff/pint/air/uv/biome）；真窗口写后格式化 `demo.fmt` 含 `FORMATTED:ENV_OK`（environment 注入生效）、RESULT 含 `formatted` metadata；截图 `docs/story-shots/32` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **221 passed / 0 failed**（`verify-milestones.sh all` exit=0，267 ok） |
+| hooks 15 事件运行时全量触发（阶段 O） | `cargo test -p jita-agent hooks::tests`（6 项，含 `fire_standalone` 覆盖 4 个生命周期事件）、`cargo test -p jita --test agent_hooks`（4 项端到端：`SessionIdle` 出现在 `dev agent-run` 的 `hook_events` / title·summary·compact CLI fire 对应事件且 `hook_feedback` 非空 / `permission reply` fire `PermissionReplied` 属 permission 域 / 默认不写额外日志而 `JITA_AGENT_HOOKS=1` 时 `session.idle` 落盘 tui 可见）；真窗口截图 `docs/story-shots/33` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **226 passed / 0 failed**（`verify-milestones.sh all` exit=0，273 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -225,4 +234,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   `FORMATTED:ENV_OK`（写后格式化 + environment 注入真实生效）、RESULT 含 `formatted`
   metadata、`jita agent config` 显示 27 个 formatter_specs（26 内置对齐 + 自定义）——
   证明 formatter 全量对齐在真实桌面可见；截图 `docs/story-shots/32`。
+- **阶段 O**：`JITA_AGENT_HOOKS=1` 跑 3 步脚本会话，GUI 时间线渲染 3 组
+  `write_file` 工具行 + `hooks · [hook] tool.before / tool.after` 反馈行，末行
+  **`hooks · 会话 s1 进入空闲`**——证明此前只在枚举的 `SessionIdle` 生命周期事件
+  在真实运行时 fire、落盘并在真实桌面可见；命令级证据（`dev agent-run` 的
+  `hook_events` 含 SessionIdle、CLI 的 `hook_events`/`hook_feedback`）见 `agent_hooks`
+  端到端测试；截图 `docs/story-shots/33`。
 - 步骤与断言见 `docs/desktop-story-report.md`。
