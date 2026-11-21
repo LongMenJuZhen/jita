@@ -212,3 +212,15 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 补充可见证据（已通过）：`cargo test -p jita-agent hooks::tests`（6 项，含 `fire_standalone_covers_lifecycle_events_with_feedback` 覆盖 4 个生命周期事件 + LifecycleHook 反馈）、`cargo test -p jita --test agent_hooks`（4 项端到端：`session_idle_fires_at_end_of_gdk_loop` / `title_summary_compact_cli_fire_lifecycle_hooks`（三个 CLI 动作 `hook_events` 含对应事件、`hook_domain=session`、`hook_feedback` 非空）/ `permission_reply_fires_permission_replied_hook`（`hook_domain=permission`、事件带 `external_directory`）/ `session_idle_feedback_is_logged_only_when_hooks_enabled`（默认不写额外日志、`JITA_AGENT_HOOKS=1` 时 `session.idle` 落盘 tui 可见））、`cargo test --workspace` 226/0、`verify-milestones.sh all` exit=0（273 ok）、M0 小模型真实通过（非跳过）、wasm release 1.7M、无头构建无 iced/wgpu。
 
 > 虚标修复说明：对照表此前声称「8 域 15 事件 hooks 运行时触发」，但 `PermissionReplied`/`SessionIdle`/`TitleGenerated`/`SummaryGenerated` 只存在于 `HookEvent` 枚举与单测、运行时从不 fire。阶段 O 在真实动作发生时补齐接线（GDK 会话循环结束 + 对应 CLI 命令），让 15 个事件全部运行时触发且有可见证据；默认不写额外日志（M0–M5 的 final_seq 不变），`JITA_AGENT_HOOKS=1` 时反馈落盘供 GUI/tui 观察。live session 中途断开过，已用 `session_connect` 重连完成验收。
+
+## agent 阶段 P 的真窗口验收（已完成）
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作完成（隔离 `HOME=/tmp/jita-P-gui/home`，会话目录 `/tmp/jita-P-gui/sessions`：工作区 `config.toml` 设全局 `write` deny，provider mock 让模型写 `blocked.txt`）。截图见 `docs/story-shots/34`：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| P1 结构化权限拒绝（Blocked.rules/reason） | `launch_app`（带该 sessions 目录）→ `focus_window` → `screenshot` | GUI 时间线渲染「**权限 · 已拒绝 write · blocked.txt**」琥珀卡片，`tool_calls=0`（工具确实被拦下）；会话日志 `permission_denied` 带结构化 `rules`（含 `{"action":"write","resource":"*","effect":"deny"}`）与 `reason:"Permission denied: write"`——证明阶段 P 的 `Blocked`（对齐 opencode `BlockedError`）在真实桌面可见、替补后能重放「为什么没执行」 | `34-permission-denied-structured.png` |
+
+补充可见证据（已通过）：`cargo test -p jita-agent permission::tests`（13 项，含 5 项新增：`effects_for_evaluates_all_resources_not_just_first` 多资源求值取最严 / `allows_and_assert_not_denied_never_ask` 只判定不询问且 Blocked 带 rules+reason / `unattended_rules_settle_asks_without_a_user` 无人值守 / `evaluate_many_case_respects_ignore_case` darwin 大小写 / 原有 8 项零回归）、`cargo test -p jita --test agent_permission`（3 项端到端：`permission_check_reports_effects_allows_and_unattended` 命令输出 effects/allows/assert_not_denied/blocked/unattended / `gdk_deny_logs_structured_blocked_rules` GDK 拒绝日志带结构化 rules+reason / `unattended_settles_external_directory_ask` `JITA_PERMISSION_UNATTENDED=allow` 放行且外部文件真实写入、`=deny` 拒绝不留待批准、默认 ask 挂住）、`cargo test --workspace` 233/0、`verify-milestones.sh all` exit=0（279 ok）、M0 小模型真实通过（非跳过）、wasm release 1.7M、无头构建无 iced/wgpu。
+
+> 说明：阶段 P 对照 v2.3.0 `core/permission.ts`（会话间参考仓库被清理，已用 webfetch 重新取回全文核对）补齐 B3 纯逻辑细则并接入运行时与 CLI。`permission.evaluate` plugin hook 改写 effect、saved 按 projectID、CorrectedError/DeclinedError 精细分流、同批 pending 批量放行等因 jita「`*.hlog` 会话真相 + goose 推理循环 + 单机离线」架构不同，在 docs/15 第 6 节如实列为有意保留的差异，不谎称接线。

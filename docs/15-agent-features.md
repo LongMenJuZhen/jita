@@ -13,7 +13,7 @@
 | 内置 agent | `build`（默认 primary）、`plan`（只读 primary）、`general`、`explore`（subagent）、`title`/`summary`/`compaction`（hidden） | `jita_agent::definition::builtins()` |
 | 自定义 agent | `{agent,agents,mode,modes}/**/*.md` + frontmatter：`description`、`mode`(subagent/primary/all)、`model`/`variant`、`temperature`、`top_p`、`prompt`/`system`、`tools`、`permission`、`steps`/`maxSteps`、`hidden`、`color`、`disable`/`disabled`、`options`；配置 `default_agent` | `definition::load_markdown` / `discover`（`~/.config/jita/agent/`、项目 `.jita/agent/`、`agent|agents|mode|modes`） |
 | agent 选择 | Tab 切换、`@general` 提及、hidden 不进补全 | `jita agent list|show|run`、GUI Tab / `@`、composer |
-| 权限 | `Rule{action,resource,effect: allow\|deny\|ask}`、last-match 通配、默认 `* allow` + `read *.env ask` + `external_directory ask`；请求回复 `once/always/reject`；`external_directory`/`read`/`edit` 路径动作、`~`/`$HOME` 展开；越界路径走 external_directory 询问，批准后放行 | `jita_agent::permission`（`external_directory()`） + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门 |
+| 权限 | `Rule{action,resource,effect}`、last-match 通配、默认 4 条 + `external_directory ask`；`once/always/reject`；路径动作 `~`/`$HOME` 展开、越界询问批准后放行；**多资源求值取最严**（对齐 `evaluateInput`）、`allows`/`assertNotDenied`（只判定不询问）、`Blocked`（结构化拒绝带 rules/reason）、`Unattended`（无人值守）、`ignoresCase`（darwin）、`save`/`always` 批量放行；`jita agent permission check` 可核对 | `jita_agent::permission` + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门（deny 日志带 Blocked） |
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
 | 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` + 真实动作子工具 `artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、`session_read` | `tools::meta` / `tools::actions` |
 | 工具（其它） | `image-generate`(精确名 `experimental_image_generate`)、`video-generate`(`experimental_video_generate`)、`mcp-resource`、`mcp-events`、`opencode`、`codemode` + `opencode` 命名空间真实动作 `worktree_create/list/remove`、`models`、`list_mcp_resources`/`read_mcp_resource`/`list_mcp_events` | `tools::media` / `tools::meta` / `tools::codemode` / `tools::actions` |
@@ -120,6 +120,14 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     新增 `LifecycleHook` 给这 4 类事件可见反馈。`GdkReport.hook_events` 与命令输出
     `hook_events`/`hook_domain`/`hook_feedback` 作可见证据；默认不写额外日志（M0–M5
     final_seq 不变），`JITA_AGENT_HOOKS=1` 时 `SessionIdle` 反馈落盘，tui/GUI 可见。
+16. **P 权限细则对齐（B3）**：对照 v2.3.0 `core/permission.ts`，补齐纯逻辑细则并接入运行时：
+    `Blocked` 结构化拒绝（对齐 `BlockedError` 的 rules/reason）、`allows`/`assert_not_denied`
+    （只判定不询问）、`effects_for` **全部资源求值取最严**（此前 `ask` 只看第一个资源，
+    是真缺口）、`ask_with_unattended`（`Unattended` 无人值守，CI/automation 不挂住）、
+    `evaluate_many_case`（`ignoresCase` darwin 大小写）。GDK `call()` 拒绝分支把 `Blocked`
+    的 rules/reason 写进 `permission_denied` 日志，并支持 `JITA_PERMISSION_UNATTENDED=
+    allow|deny`；`jita agent permission check` 输出 effects/allows/denied/blocked/unattended
+    作可见证据。保存规则 `always` 批量覆盖 request 全部资源（对齐 opencode）。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -154,7 +162,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   压缩只折叠「发给模型的 messages」，日志仍是唯一真相；未达到阈值或脚本模式不折叠。
   这是刻意的——脚本推理依赖完整 conversation 计数推进，折叠它会导致死循环。
 
-## 6. 实现状态与证据（阶段 A–O）
+## 6. 实现状态与证据（阶段 A–P）
 
 对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
 
@@ -182,7 +190,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 验收可靠性（阶段 M） | `verify-milestones.sh` 的 M0 门槛加 `--test-threads=1`：两个真实模型（Ollama）测试并发会抢同一个本地模型、小模型偶发不产生 tool_call 导致偶发 FAILED；串行后连续复跑 `all` 稳定 `exit=0 / 267 ok / 0 FAILED` |
 | formatter 全量对齐（阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项）、`config::tests`（3 项）；`jita agent config` 显示 27 个 `formatter_specs`（26 内置 + 自定义 marker，含 ruff/pint/air/uv/biome）；真窗口写后格式化 `demo.fmt` 含 `FORMATTED:ENV_OK`（environment 注入生效）、RESULT 含 `formatted` metadata；截图 `docs/story-shots/32` |
 | hooks 15 事件运行时全量触发（阶段 O） | `cargo test -p jita-agent hooks::tests`（6 项，含 `fire_standalone` 覆盖 4 个生命周期事件）、`cargo test -p jita --test agent_hooks`（4 项端到端：`SessionIdle` 出现在 `dev agent-run` 的 `hook_events` / title·summary·compact CLI fire 对应事件且 `hook_feedback` 非空 / `permission reply` fire `PermissionReplied` 属 permission 域 / 默认不写额外日志而 `JITA_AGENT_HOOKS=1` 时 `session.idle` 落盘 tui 可见）；真窗口截图 `docs/story-shots/33` |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **226 passed / 0 failed**（`verify-milestones.sh all` exit=0，273 ok） |
+| 权限细则对齐（阶段 P，B3） | `cargo test -p jita-agent permission::tests`（13 项，含 5 项新增：多资源求值取最严、allows/assert_not_denied 不询问且 Blocked 带 rules/reason、Unattended 无人值守、ignoresCase）、`cargo test -p jita --test agent_permission`（3 项端到端：`permission check` 的 effects/allows/blocked/unattended / GDK deny 日志带结构化 Blocked.rules+reason / `JITA_PERMISSION_UNATTENDED=allow` 放行写外部文件、`=deny` 拒绝不留待批准）；真窗口截图 `docs/story-shots/34` |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛） | `cargo test --workspace` **233 passed / 0 failed**（`verify-milestones.sh all` exit=0，279 ok） |
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
@@ -196,6 +205,13 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   真实 CRUD / enabled 状态机 / 资源列举（`actions.rs`），全部走工作区 `.jita/` 本地文件，
   不依赖云端。automation 只做登记与状态管理，真实 cron/event 调度 + LLM 触发需常驻进程，
   属后续能力（不谎称已有调度器）。
+- 权限细则（阶段 P 已补齐 `allows`/`assertNotDenied`/`Blocked`/`Unattended`/`ignoresCase`/多资源求值）；
+  以下几项 opencode 有、jita 因「会话真相在 `*.hlog` + goose 推理循环」架构不同而有意保留，
+  如实标注不谎称接线：`permission.evaluate` **plugin hook 改写 effect**（jita 的 hooks 是
+  反馈注入，不改写规则求值结果）、`CorrectedError`/`DeclinedError` 的「带反馈拒绝让模型继续 /
+  结束 step」精细分流（jita 拒绝统一写 `permission_denied` 日志 + tool error）、saved 规则按
+  `projectID` 作用域（jita 单机离线、用全局 `permission.json`）、`always`/`reject` 对**同批并行
+  pending 请求**的批量放行/拒绝（jita 权限闸门一次一个工具调用、回复在独立 CLI 进程）。
 - MCP：`mcp.json` 配置 + stdio JSON-RPC 客户端（`initialize` / `tools/list` / `tools/call`，含真实 mock server 端到端测试）；未接 HTTP/远程 MCP transport（需要真实服务端）。
 - 会话真相仍在 `*.hlog`；所有 agent 输出都走文档 02 的意图/完成记录。
 
@@ -240,4 +256,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
   在真实运行时 fire、落盘并在真实桌面可见；命令级证据（`dev agent-run` 的
   `hook_events` 含 SessionIdle、CLI 的 `hook_events`/`hook_feedback`）见 `agent_hooks`
   端到端测试；截图 `docs/story-shots/33`。
+- **阶段 P**：`config.toml` 设全局 `write` deny、provider mock 让模型写 `blocked.txt`，
+  GUI 时间线渲染「**权限 · 已拒绝 write · blocked.txt**」琥珀卡片，会话日志
+  `permission_denied` 带结构化 `rules`（含 deny 规则）与 `reason:"Permission denied: write"`、
+  `tool_calls=0`——证明结构化拒绝（`Blocked`）在真实桌面可见、工具确实被拦下；
+  `jita agent permission check` 的命令级证据见 `agent_permission` 端到端测试；
+  截图 `docs/story-shots/34`。
 - 步骤与断言见 `docs/desktop-story-report.md`。

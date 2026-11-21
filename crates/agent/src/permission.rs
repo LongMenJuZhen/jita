@@ -87,20 +87,30 @@ pub fn wildcard_match(input: &str, pattern: &str, ignore_case: bool) -> bool {
 }
 
 /// 合并多个规则集后求值：后面的规则集优先，集合内最后一条匹配优先。
-pub fn evaluate_many(action: &str, resource: &str, rulesets: &[&Ruleset]) -> PermissionRule {
+/// `ignore_case` 对齐 opencode `core/permission.ts` 的 `ignoresCase`（darwin 路径大小写）。
+pub fn evaluate_many_case(
+    action: &str,
+    resource: &str,
+    rulesets: &[&Ruleset],
+    ignore_case: bool,
+) -> PermissionRule {
     for rules in rulesets.iter().rev() {
         if let Some(rule) = rules
             .iter()
             .rev()
             .find(|r| {
-                wildcard_match(action, &r.action, false)
-                    && wildcard_match(resource, &r.resource, false)
+                wildcard_match(action, &r.action, ignore_case)
+                    && wildcard_match(resource, &r.resource, ignore_case)
             })
         {
             return rule.clone();
         }
     }
     PermissionRule::new(action, "*", PermissionEffect::Ask)
+}
+
+pub fn evaluate_many(action: &str, resource: &str, rulesets: &[&Ruleset]) -> PermissionRule {
+    evaluate_many_case(action, resource, rulesets, false)
 }
 
 pub fn evaluate(action: &str, resource: &str, rules: &Ruleset) -> PermissionRule {
@@ -199,6 +209,18 @@ pub enum Decision {
     Ask(PermissionRequest),
 }
 
+/// 文档 15 阶段 P：结构化拒绝（对齐 opencode `core/permission.ts` 的
+/// `BlockedError`：permission / resources / rules / reason）。用于
+/// `assert_not_denied` 与 GDK 拒绝日志，让「为什么没执行」可重放。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub action: String,
+    pub resources: Vec<String>,
+    /// 命中的相关规则（对齐 opencode `relevant(input, rules)`）
+    pub rules: Ruleset,
+    pub reason: Option<String>,
+}
+
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 用户「总是允许」规则的持久化文件（对齐 opencode `core/permission/saved.ts`）。
@@ -254,22 +276,109 @@ impl PermissionGate {
         evaluate_many(action, resource, &[&self.rules, &self.saved]).effect
     }
 
-    pub fn ask(&self, action: &str, resources: &[String], message: &str) -> Decision {
-        // 文档 15 阶段 K：路径类动作的规则资源先展开 ~ / $HOME（对齐 opencode
-        // `core/permission.ts` 的 pathActions），使 `read ~/x` 与规则 `~/x` 能匹配。
+    /// 文档 15 阶段 P：路径类动作的资源展开 ~ / $HOME（对齐 opencode pathActions）。
+    fn expand_resources(action: &str, resources: &[String]) -> Vec<String> {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let expanded: Vec<String> = if is_path_action(action) {
-            resources
-                .iter()
-                .map(|r| expand_home(r, &home))
-                .collect()
+        if is_path_action(action) {
+            resources.iter().map(|r| expand_home(r, &home)).collect()
         } else {
             resources.to_vec()
+        }
+    }
+
+    /// 对齐 opencode `evaluateInput`：对**全部**资源求值（不是只看第一个），
+    /// 路径动作在 darwin 忽略大小写（`ignoresCase`）。
+    fn effects_for_expanded(&self, action: &str, expanded: &[String]) -> Vec<PermissionEffect> {
+        let ignore_case = is_path_action(action) && cfg!(target_os = "macos");
+        expanded
+            .iter()
+            .map(|r| {
+                evaluate_many_case(action, r, &[&self.rules, &self.saved], ignore_case).effect
+            })
+            .collect()
+    }
+
+    /// 公开：对多个资源分别求值（对齐 opencode 的 `resources.map(evaluate)`）。
+    pub fn effects_for(&self, action: &str, resources: &[String]) -> Vec<PermissionEffect> {
+        let expanded = Self::expand_resources(action, resources);
+        self.effects_for_expanded(action, &expanded)
+    }
+
+    /// 对齐 opencode `allows`：True 仅当规则已 allow，**永不询问用户**。
+    pub fn allows(&self, action: &str, resource: &str) -> bool {
+        self.effects_for(action, &[resource.to_owned()])
+            .first()
+            .is_some_and(|e| *e == PermissionEffect::Allow)
+    }
+
+    /// 对齐 opencode `assertNotDenied`：只在规则 deny 时失败，**永不询问用户**；
+    /// ask / allow 都通过。返回结构化 `Blocked`（含命中规则与 reason）。
+    pub fn assert_not_denied(&self, action: &str, resources: &[String]) -> Result<(), Blocked> {
+        let expanded = Self::expand_resources(action, resources);
+        let effects = self.effects_for_expanded(action, &expanded);
+        if effects.contains(&PermissionEffect::Deny) {
+            let ignore_case = is_path_action(action) && cfg!(target_os = "macos");
+            let mut rules = Ruleset::new();
+            for rs in [&self.rules, &self.saved] {
+                for r in rs {
+                    if wildcard_match(action, &r.action, ignore_case) {
+                        rules.push(r.clone());
+                    }
+                }
+            }
+            return Err(Blocked {
+                action: action.to_owned(),
+                resources: expanded,
+                rules,
+                reason: Some(format!("Permission denied: {action}")),
+            });
+        }
+        Ok(())
+    }
+
+    /// 对齐 opencode 的 `evaluateInput` 多资源汇总：任一 deny → deny，
+    /// 任一 ask → ask，否则 allow。`Unattended`（无人值守）规则在结果为 ask 时
+    /// 接管：全部资源在 settled 规则下 allow 则放行，否则拒绝（带 reason）。
+    pub fn ask_with_unattended(
+        &self,
+        action: &str,
+        resources: &[String],
+        message: &str,
+        unattended: Option<&Ruleset>,
+    ) -> Decision {
+        let expanded = Self::expand_resources(action, resources);
+        let effects = self.effects_for_expanded(action, &expanded);
+        let mut effect = if effects.contains(&PermissionEffect::Deny) {
+            PermissionEffect::Deny
+        } else if effects.contains(&PermissionEffect::Ask) {
+            PermissionEffect::Ask
+        } else {
+            PermissionEffect::Allow
         };
-        let primary = expanded.first().map(String::as_str).unwrap_or("*");
-        match self.effect(action, primary) {
+        let mut reason: Option<String> = None;
+        if effect == PermissionEffect::Ask {
+            if let Some(u) = unattended {
+                let settled: Vec<&Ruleset> = vec![&self.rules, &self.saved, u];
+                let all_allowed = expanded.iter().all(|r| {
+                    evaluate_many_case(action, r, &settled, false).effect
+                        == PermissionEffect::Allow
+                });
+                if all_allowed {
+                    effect = PermissionEffect::Allow;
+                } else {
+                    effect = PermissionEffect::Deny;
+                    reason = Some(format!(
+                        "Permission {action} needs approval, and nobody is present to give it"
+                    ));
+                }
+            }
+        }
+        match effect {
             PermissionEffect::Allow => Decision::Allow,
-            PermissionEffect::Deny => Decision::Deny,
+            PermissionEffect::Deny => {
+                let _ = reason; // 结构化理由由 assert_not_denied / GDK 日志承载
+                Decision::Deny
+            }
             PermissionEffect::Ask => Decision::Ask(PermissionRequest {
                 id: format!(
                     "per_{}_{}",
@@ -284,6 +393,11 @@ impl PermissionGate {
                 message: message.to_owned(),
             }),
         }
+    }
+
+    /// 单资源/通用入口；保持原有 `ask` 签名与行为（单资源零回归）。
+    pub fn ask(&self, action: &str, resources: &[String], message: &str) -> Decision {
+        self.ask_with_unattended(action, resources, message, None)
     }
 
     /// 处理用户的批准回复；`always` 会持久化一条 allow 规则（内存）。
@@ -410,6 +524,79 @@ mod tests {
             PermissionEffect::Allow
         );
         assert_eq!(evaluate("write", "a.rs", &rules).effect, PermissionEffect::Allow);
+    }
+
+    #[test]
+    fn effects_for_evaluates_all_resources_not_just_first() {
+        let gate = PermissionGate::new(vec![
+            PermissionRule::new("*", "*", PermissionEffect::Allow),
+            PermissionRule::new("read", "*.env", PermissionEffect::Ask),
+            PermissionRule::new("read", "secret.rs", PermissionEffect::Deny),
+        ]);
+        let rs = vec!["a.rs".to_owned(), "prod.env".to_owned(), "secret.rs".to_owned()];
+        let fx = gate.effects_for("read", &rs);
+        assert_eq!(fx, vec![
+            PermissionEffect::Allow, PermissionEffect::Ask, PermissionEffect::Deny,
+        ]);
+        // ask 汇总：任一 deny → Deny（此前只看第一个资源会漏判）
+        assert_eq!(gate.ask("read", &rs, "?"), Decision::Deny);
+        // 全 allow 的子集 → Allow；含 ask 的子集 → Ask
+        let ok = vec!["a.rs".to_owned(), "b.rs".to_owned()];
+        assert_eq!(gate.ask("read", &ok, "?"), Decision::Allow);
+        assert!(matches!(gate.ask("read", &["a.rs".into(), "x.env".into()], "?"), Decision::Ask(_)));
+    }
+
+    #[test]
+    fn allows_and_assert_not_denied_never_ask() {
+        let gate = PermissionGate::new(vec![
+            PermissionRule::new("*", "*", PermissionEffect::Allow),
+            PermissionRule::new("edit", "*.rs", PermissionEffect::Deny),
+            PermissionRule::new("read", "*.env", PermissionEffect::Ask),
+        ]);
+        assert!(gate.allows("write", "a.rs"));
+        assert!(!gate.allows("edit", "a.rs"));       // deny
+        assert!(!gate.allows("read", ".env"));       // ask 不算 allow，也不询问
+        // assert_not_denied：deny → 结构化 Blocked（含命中规则/reason）
+        let b = gate.assert_not_denied("edit", &["a.rs".into()]).unwrap_err();
+        assert_eq!(b.action, "edit");
+        assert_eq!(b.resources, vec!["a.rs".to_owned()]);
+        assert!(b.rules.iter().any(|r| r.effect == PermissionEffect::Deny));
+        assert!(b.reason.unwrap().contains("denied"));
+        // ask / allow 都通过
+        assert!(gate.assert_not_denied("read", &[".env".into()]).is_ok());
+        assert!(gate.assert_not_denied("write", &["a.rs".into()]).is_ok());
+    }
+
+    #[test]
+    fn unattended_rules_settle_asks_without_a_user() {
+        let gate = PermissionGate::new(vec![
+            PermissionRule::new("*", "*", PermissionEffect::Ask),
+        ]);
+        // 无 unattended → 照常询问
+        assert!(matches!(gate.ask("shell", &["ls".into()], "?"), Decision::Ask(_)));
+        // unattended allow 全部资源 → 放行
+        let allow = vec![PermissionRule::new("*", "*", PermissionEffect::Allow)];
+        assert_eq!(
+            gate.ask_with_unattended("shell", &["ls".into()], "?", Some(&allow)),
+            Decision::Allow
+        );
+        // unattended 不含该动作 → 无人可批准，拒绝
+        let partial = vec![PermissionRule::new("read", "*", PermissionEffect::Allow)];
+        assert_eq!(
+            gate.ask_with_unattended("shell", &["ls".into()], "?", Some(&partial)),
+            Decision::Deny
+        );
+    }
+
+    #[test]
+    fn evaluate_many_case_respects_ignore_case() {
+        // 规则用小写 *.env，资源用大写 A.ENV：仅在 ignore_case=true 时命中 deny
+        let rules = vec![PermissionRule::new("read", "*.env", PermissionEffect::Deny)];
+        assert_eq!(evaluate_many("read", "A.ENV", &[&rules]).effect, PermissionEffect::Ask);
+        assert_eq!(
+            evaluate_many_case("read", "A.ENV", &[&rules], true).effect,
+            PermissionEffect::Deny
+        );
     }
 
     #[test]

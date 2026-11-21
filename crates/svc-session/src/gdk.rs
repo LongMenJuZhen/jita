@@ -280,32 +280,53 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 action = "external_directory".to_owned();
                 resource = dir;
             }
-            let decision = self
-                .runtime
-                .agent
-                .permission_gate
-                .lock()
-                .unwrap()
-                .ask(&action, &[resource.clone()], &format!("允许 {action} {resource}？"));
+            // 文档 15 阶段 P：Unattended（无人值守）规则——CI/automation 等无人
+            // 可批准的场景，用环境变量注入规则让 ask 不挂住（对齐 opencode
+            // `Unattended`）。allow=放行全部，deny=无人可批准→拒绝。
+            let unattended: Option<jita_agent::permission::Ruleset> =
+                std::env::var("JITA_PERMISSION_UNATTENDED")
+                    .ok()
+                    .and_then(|v| match v.as_str() {
+                        "allow" => Some(vec![jita_agent::permission::PermissionRule::new(
+                            "*", "*", jita_agent::permission::PermissionEffect::Allow,
+                        )]),
+                        "deny" => Some(Vec::new()),
+                        _ => None,
+                    });
+            let gate = self.runtime.agent.permission_gate.lock().unwrap();
+            // 结构化拒绝（对齐 opencode BlockedError.rules/reason），供日志重放。
+            let blocked = gate
+                .assert_not_denied(&action, &[resource.clone()])
+                .err();
+            let decision = gate.ask_with_unattended(
+                &action,
+                &[resource.clone()],
+                &format!("允许 {action} {resource}？"),
+                unattended.as_ref(),
+            );
+            drop(gate);
             match decision {
                 jita_agent::Decision::Allow => {
                     allow_external = action == "external_directory";
                 }
                 jita_agent::Decision::Deny => {
-                    // 拒绝也写进日志，替补后能重放「为什么没执行」
+                    // 拒绝也写进日志，替补后能重放「为什么没执行」。
+                    // 文档 15 阶段 P：附带结构化 Blocked（命中的 deny 规则 + reason），
+                    // 对齐 opencode BlockedError.rules/reason。
+                    let mut payload = json!({
+                        "permission_denied": {
+                            "tool": tool_name,
+                            "action": action,
+                            "resource": resource,
+                            "agent": self.runtime.agent.agent_id,
+                        }
+                    });
+                    if let Some(b) = &blocked {
+                        payload["permission_denied"]["rules"] = json!(b.rules);
+                        payload["permission_denied"]["reason"] = json!(b.reason);
+                    }
                     let mut log = self.runtime.log.lock().unwrap();
-                    log.append(
-                        RecordKind::ClientInstruction,
-                        json!({
-                            "permission_denied": {
-                                "tool": tool_name,
-                                "action": action,
-                                "resource": resource,
-                                "agent": self.runtime.agent.agent_id,
-                            }
-                        }),
-                        |_| {},
-                    )
+                    log.append(RecordKind::ClientInstruction, payload, |_| {})
                     .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
                     return Err(ErrorData::internal_error(
                         format!("agent {} 拒绝执行 {tool_name}", self.runtime.agent.agent_id),

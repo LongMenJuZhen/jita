@@ -540,6 +540,58 @@ fn run_permission(command: PermissionCommand) -> Result<()> {
             );
             Ok(())
         }
+        PermissionCommand::Check {
+            action,
+            resource,
+            more,
+            unattended,
+        } => {
+            // 文档 15 阶段 P：只判定不询问，规则与运行时一致（agent 规则 +
+            // config 全局权限 + 用户保存的 always 规则）。
+            let project = std::env::current_dir()?;
+            let reg = load(&project);
+            let mut rules = reg
+                .get(&reg.default_id)
+                .map(|a| a.permissions.clone())
+                .unwrap_or_else(permission::default_rules);
+            let saved = permission::load_saved(&permission::saved_path());
+            rules.extend(saved.clone());
+            let gate = PermissionGate::with_saved(rules, Vec::new());
+            let mut resources = vec![resource.clone()];
+            resources.extend(more.clone());
+            let effects = gate.effects_for(&action, &resources);
+            let allows = gate.allows(&action, &resource);
+            let blocked = gate.assert_not_denied(&action, &resources).err();
+            let unattended_decision = unattended.as_deref().map(|u| {
+                let ur = match u {
+                    "allow" => vec![PermissionRule::new("*", "*", PermissionEffect::Allow)],
+                    _ => Vec::new(), // deny：无规则能 settle → 拒绝
+                };
+                format!(
+                    "{:?}",
+                    gate.ask_with_unattended(&action, &resources, "?", Some(&ur))
+                )
+            });
+            println!(
+                "{}",
+                json!({
+                    "action": action,
+                    "resources": resources,
+                    "effects": effects,
+                    "allows": allows,
+                    "assert_not_denied_ok": blocked.is_none(),
+                    "blocked": blocked.as_ref().map(|b| json!({
+                        "action": b.action,
+                        "resources": b.resources,
+                        "rules": b.rules,
+                        "reason": b.reason,
+                    })),
+                    "unattended": unattended,
+                    "unattended_decision": unattended_decision,
+                })
+            );
+            Ok(())
+        }
         PermissionCommand::Reply {
             id,
             reply,

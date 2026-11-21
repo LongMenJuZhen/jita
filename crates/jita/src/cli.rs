@@ -158,6 +158,20 @@ pub enum PermissionCommand {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// 只判定不询问（文档 15 阶段 P，对齐 opencode allows/assertNotDenied/Unattended）：
+    /// 输出 effects / allows / assert_not_denied / blocked 结构化结果
+    Check {
+        #[arg(long)]
+        action: String,
+        #[arg(long)]
+        resource: String,
+        /// 额外资源（可重复 --more），模拟 opencode 的多资源求值
+        #[arg(long = "more")]
+        more: Vec<String>,
+        /// 无人值守规则：allow（放行）/ deny（无人可批准）
+        #[arg(long)]
+        unattended: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
