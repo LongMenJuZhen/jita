@@ -677,7 +677,8 @@ fn settings_card(state: &State) -> Element<'_, Message> {
     overlay_card("凭据 · 模型提供方", content.into())
 }
 
-/// 「多机」页（文档 13 第 8 节）：单机说明 + 部署 / 加入；已连接时显示状态与操作。
+/// 「多机」页（文档 13 第 8 节）：配置表单（Token/Account/Worker/包目录/API 地址）、
+/// 部署与销毁、单机/已连接状态。Token 只存内存、用完即清、不进日志。
 fn multi_node_card(state: &State) -> Element<'_, Message> {
     let cloud = &state.cloud;
     let snap = &cloud.snapshot;
@@ -695,11 +696,13 @@ fn multi_node_card(state: &State) -> Element<'_, Message> {
                 .size(fs::META)
                 .color(c::TEXT_2),
         );
+
+        // —— Token（部署与销毁共用，不保存）——
         col = col.push(Space::new().height(sp::S2));
         col = col.push(field(
             "Cloudflare API Token",
             &cloud.token,
-            "只在本次部署使用，不会保存",
+            "只在本次部署/销毁使用，不会保存",
             Message::CloudToken,
             !cloud.show_token,
             None,
@@ -721,11 +724,118 @@ fn multi_node_card(state: &State) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
         );
+
+        // —— 权限与准备（最小清单，不要求用户读文档）——
         col = col.push(
-            text("所需权限：Workers 脚本编辑 + 读取账号信息；Token 不会被保存")
+            text("准备（一次性）：Workers 脚本编辑 + 读取账号；账号内需先启用 workers.dev 子域")
                 .size(fs::META)
                 .color(c::TEXT_3),
         );
+        col = col.push(
+            row![
+                button(text("打开 Token 创建页").size(fs::META))
+                    .on_press(Message::CloudOpenTokenPage)
+                    .style(ghost_button),
+                text("dash.cloudflare.com/profile/api-tokens")
+                    .size(fs::META)
+                    .color(c::TEXT_3),
+            ]
+            .align_y(Alignment::Center),
+        );
+
+        // —— 高级配置项（开发版必须填 worker 包目录）——
+        col = col.push(
+            button(
+                text(if cloud.advanced {
+                    "收起配置项"
+                } else {
+                    "展开配置项（Account / Worker / 包目录）"
+                })
+                .size(fs::META),
+            )
+            .on_press(Message::CloudToggleAdvanced)
+            .style(ghost_button),
+        );
+        if cloud.advanced {
+            col = col.push(field(
+                "Account ID（可留空自动探测）",
+                &cloud.account_id,
+                "32 位十六进制",
+                Message::CloudAccountId,
+                false,
+                None,
+            ));
+            col = col.push(field(
+                "Worker 名称",
+                &cloud.worker_name,
+                "jita-coordinator",
+                Message::CloudWorkerName,
+                false,
+                None,
+            ));
+            col = col.push(field(
+                "Worker 包目录（开发版必需）",
+                &cloud.bundle,
+                "含 shim.mjs + coordinator.wasm 的目录",
+                Message::CloudBundle,
+                false,
+                None,
+            ));
+            col = col.push(
+                text("发布版已嵌入 worker 包可留空；开发版填 worker-build 产物目录")
+                    .size(fs::META)
+                    .color(c::TEXT_3),
+            );
+            col = col.push(field(
+                "API 地址（本地模拟时改）",
+                &cloud.api_base,
+                "https://api.cloudflare.com/client/v4",
+                Message::CloudApiBase,
+                false,
+                None,
+            ));
+        }
+
+        // —— 销毁（二次确认）——
+        col = col.push(Space::new().height(sp::S2));
+        if cloud.destroy_confirm {
+            col = col.push(
+                text("确认销毁？会删除 Cloudflare 上的 Worker，不可恢复")
+                    .size(fs::SMALL)
+                    .color(c::DANGER),
+            );
+            col = col.push(
+                row![
+                    button(text("取消").size(fs::SMALL))
+                        .on_press(Message::CloudDestroyCancel)
+                        .style(outline_button)
+                        .padding([sp::S2, sp::S3]),
+                    Space::new().width(Length::Fill),
+                    button(text("确认销毁").size(fs::SMALL))
+                        .on_press(Message::CloudDestroyConfirm)
+                        .style(danger_button)
+                        .padding([sp::S2, sp::S3]),
+                ]
+                .align_y(Alignment::Center),
+            );
+        } else {
+            col = col.push(
+                row![
+                    Space::new().width(Length::Fill),
+                    button(text("销毁 coordinator（删除 Worker）").size(fs::META))
+                        .on_press_maybe(if cloud.busy {
+                            None
+                        } else {
+                            Some(Message::CloudDestroyRequest)
+                        })
+                        .style(danger_button)
+                        .padding([sp::S2, sp::S3]),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+
+        // —— 加入已有池 ——
         col = col.push(Space::new().height(sp::S3));
         col = col.push(text("已有 coordinator？").size(fs::SMALL).color(c::TEXT_2));
         col = col.push(field(
@@ -809,17 +919,67 @@ fn multi_node_card(state: &State) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
         );
+
+        // —— 销毁 Worker（彻底清理；断开只删本地配置）——
+        col = col.push(Space::new().height(sp::S3));
+        col = col.push(text("彻底清理（可选）").size(fs::SMALL).color(c::TEXT_2));
+        col = col.push(field(
+            "Cloudflare API Token（销毁 Worker 用，不保存）",
+            &cloud.token,
+            "仅在销毁时使用",
+            Message::CloudToken,
+            !cloud.show_token,
+            None,
+        ));
+        if cloud.destroy_confirm {
+            col = col.push(
+                text("确认销毁？会删除 Cloudflare 上的 Worker，不可恢复")
+                    .size(fs::SMALL)
+                    .color(c::DANGER),
+            );
+            col = col.push(
+                row![
+                    button(text("取消").size(fs::SMALL))
+                        .on_press(Message::CloudDestroyCancel)
+                        .style(outline_button)
+                        .padding([sp::S2, sp::S3]),
+                    Space::new().width(Length::Fill),
+                    button(text("确认销毁").size(fs::SMALL))
+                        .on_press(Message::CloudDestroyConfirm)
+                        .style(danger_button)
+                        .padding([sp::S2, sp::S3]),
+                ]
+                .align_y(Alignment::Center),
+            );
+        } else {
+            col = col.push(
+                row![
+                    Space::new().width(Length::Fill),
+                    button(text("销毁 coordinator（删除 Worker）").size(fs::META))
+                        .on_press_maybe(if cloud.busy {
+                            None
+                        } else {
+                            Some(Message::CloudDestroyRequest)
+                        })
+                        .style(danger_button)
+                        .padding([sp::S2, sp::S3]),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
     }
 
     if !cloud.note.is_empty() {
-        col = col.push(
-            text(&cloud.note).size(fs::META).color(c::TEXT_2),
-        );
+        col = col.push(text(&cloud.note).size(fs::META).color(c::TEXT_2));
     }
     if cloud.busy {
         col = col.push(text("处理中…").size(fs::META).color(c::ACCENT));
     }
-    overlay_card("多机 · coordinator", col.into())
+    // 配置项 + 说明在 560 宽的卡片里会超屏：限高滚动，键盘仍可达。
+    overlay_card(
+        "多机 · coordinator",
+        scrollable(col).height(Length::Fixed(460.0)).into(),
+    )
 }
 
 /// agent 选择浮层（文档 15）：主 agent 可切换，子 agent 用 @ 提及。

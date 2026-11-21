@@ -267,3 +267,20 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 - 诚实边界：`tool_output.max_lines` 是「先按行裁、再按字符裁」两遍近似，v2.3.0 是「一次取
   `min(行边界, 字节边界)`」；`config.snapshots` 仅装配字段、尚无 `snapshot_*` 工具消费。
 
+## 阶段 S GUI：Cloudflare 配置页真窗口验收
+
+2026-11-21 用 `kwin-mcp` live session 在真实 KDE 桌面亲自操作（隔离 `HOME=/tmp/jita-S-gui/home`，
+会话目录 `/tmp/jita-S-gui/sessions`，假 bundle `/tmp/jita-S-gui/bundle/{shim.mjs,coordinator.wasm}`）：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| GUI 配置表单 | `Ctrl+Shift+M` 打开多机页 → 填 Token / Account ID / Worker 名 / 包目录 / API 地址 | 5 个配置项在同一页可编辑、可滚动到底；Token 默认遮蔽；Account ID `0123…`、Worker `jita-ui-check-1`、包目录 `/tmp/jita-S-gui/bundle`、API 地址均可见 | `37-cloud-gui-config.png` |
+| 部署参数透传 + 错误原文 | 点「部署到我的 Cloudflare」 | 页面显示子进程原文 **`PUT /accounts/0123456789abcdef0123456789abcdef/workers/scripts/jita-ui-check-1`** + `io: Connection refused (os error 111)`——证明 account id / worker 名 / API 地址 / bundle 四个配置都透传到子进程；随后 Token 输入框自动清空（用完即清、不保存） | `38-cloud-gui-deploy-error.png` |
+| 销毁二次确认 | 填 Token → 点「销毁 coordinator（删除 Worker）」 | 红色确认行「确认销毁？会删除 Cloudflare 上的 Worker，不可恢复」+「取消」/「确认销毁」；点取消回到原状态 | `39-cloud-gui-destroy-confirm.png` |
+
+补充可见证据（已通过）：`cargo build -p jita --bin jita` 无 warning；`cargo test --workspace` **246 passed / 0 failed**；
+`verify-milestones.sh all` exit=0（291 ok / 0 FAILED）；wasm release 1.7M；无头构建 0 个 iced/wgpu。
+
+> 说明：本页为**纯配置/交互改动**，按项目约定界面不做单元测试，验收全部走真窗口。未实现项（部署进度条与取消、
+> 延迟显示、已连接页「升级 worker」）已在 `docs/13` 第 8 节如实标注，不虚标。
+

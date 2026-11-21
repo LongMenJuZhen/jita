@@ -54,16 +54,48 @@ impl CloudSnapshot {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CloudUi {
     pub snapshot: CloudSnapshot,
     /// API Token 只在内存，用完即清，不落盘不进日志
     pub token: String,
     pub show_token: bool,
+    /// 可留空：留空时由 `jita cloud deploy` 调 /accounts 自动取第一个
+    pub account_id: String,
+    /// Worker 名；冒烟/多环境建议用唯一名
+    pub worker_name: String,
+    /// worker-build 产物目录（shim.mjs + coordinator.wasm）。发布版嵌入包后可留空
+    pub bundle: String,
+    /// 默认官方 API；本地模拟/测试时可改
+    pub api_base: String,
+    /// 高级配置项展开（开发版需要填包目录，默认展开）
+    pub advanced: bool,
+    /// 销毁 Worker 的二次确认
+    pub destroy_confirm: bool,
     pub join_url: String,
     pub note: String,
     pub busy: bool,
     pub last_poll: Option<Instant>,
+}
+
+impl Default for CloudUi {
+    fn default() -> Self {
+        Self {
+            snapshot: CloudSnapshot::default(),
+            token: String::new(),
+            show_token: false,
+            account_id: String::new(),
+            worker_name: "jita-coordinator".into(),
+            bundle: String::new(),
+            api_base: String::new(),
+            advanced: true,
+            destroy_confirm: false,
+            join_url: String::new(),
+            note: String::new(),
+            busy: false,
+            last_poll: None,
+        }
+    }
 }
 
 pub struct State {
@@ -233,6 +265,15 @@ pub enum Message {
     PermissionAlways { action: String, resource: String },
     CloudToken(String),
     CloudToggleToken,
+    CloudAccountId(String),
+    CloudWorkerName(String),
+    CloudBundle(String),
+    CloudApiBase(String),
+    CloudToggleAdvanced,
+    CloudDestroyRequest,
+    CloudDestroyConfirm,
+    CloudDestroyCancel,
+    CloudOpenTokenPage,
     CloudJoinUrl(String),
     CloudRefresh(CloudSnapshot),
     CloudDeploy,
@@ -444,6 +485,54 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.cloud.show_token = !state.cloud.show_token;
             Task::none()
         }
+        Message::CloudAccountId(text) => {
+            state.cloud.account_id = text;
+            Task::none()
+        }
+        Message::CloudWorkerName(text) => {
+            state.cloud.worker_name = text;
+            Task::none()
+        }
+        Message::CloudBundle(text) => {
+            state.cloud.bundle = text;
+            Task::none()
+        }
+        Message::CloudApiBase(text) => {
+            state.cloud.api_base = text;
+            Task::none()
+        }
+        Message::CloudToggleAdvanced => {
+            state.cloud.advanced = !state.cloud.advanced;
+            Task::none()
+        }
+        Message::CloudOpenTokenPage => {
+            let url = "https://dash.cloudflare.com/profile/api-tokens";
+            match std::process::Command::new("xdg-open").arg(url).spawn() {
+                Ok(_) => state.cloud.note = format!("已在浏览器打开：{url}"),
+                Err(e) => state.cloud.note = format!("打开浏览器失败（{e}）：{url}"),
+            }
+            Task::none()
+        }
+        Message::CloudDestroyRequest => {
+            if state.cloud.token.trim().is_empty() {
+                state.cloud.note = "销毁 Worker 也需要 API Token（不会保存）".into();
+                return Task::none();
+            }
+            state.cloud.destroy_confirm = true;
+            state.cloud.note = "二次确认：销毁会删除 Cloudflare 上的 Worker，不可恢复".into();
+            Task::none()
+        }
+        Message::CloudDestroyConfirm => {
+            state.cloud.busy = true;
+            state.cloud.destroy_confirm = false;
+            state.cloud.note = "正在销毁 Cloudflare Worker…".into();
+            destroy_task(cloud_request(&state.cloud))
+        }
+        Message::CloudDestroyCancel => {
+            state.cloud.destroy_confirm = false;
+            state.cloud.note.clear();
+            Task::none()
+        }
         Message::CloudJoinUrl(text) => {
             state.cloud.join_url = text;
             Task::none()
@@ -459,9 +548,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.cloud.note = "先粘贴 Cloudflare API Token（不会保存）".into();
                 return Task::none();
             }
+            let bundle = state.cloud.bundle.trim();
+            if !bundle.is_empty() && !std::path::Path::new(bundle).exists() {
+                state.cloud.note = format!("Worker 包目录不存在：{bundle}");
+                return Task::none();
+            }
             state.cloud.busy = true;
+            state.cloud.destroy_confirm = false;
             state.cloud.note = "正在部署：上传脚本 → 写入 SETUP_TOKEN → 启用子域…".into();
-            deploy_task(state.cloud.token.clone())
+            deploy_task(cloud_request(&state.cloud))
         }
         Message::CloudJoin => {
             let url = state.cloud.join_url.trim().to_owned();
@@ -502,6 +597,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::CloudActionDone(text) => {
             state.cloud.note = text.trim().to_owned();
             state.cloud.token.clear(); // Token 用完即清
+            state.cloud.destroy_confirm = false;
             state.cloud.busy = false;
             refresh_cloud()
         }
@@ -527,16 +623,49 @@ fn refresh_cloud() -> Task<Message> {
     )
 }
 
-/// 「部署」按钮：Token 通过环境变量传给子进程，**不出现在命令行参数里**。
-fn deploy_task(token: String) -> Task<Message> {
+/// 「部署」/「销毁」共用的子进程配置。Token 只走环境变量，**不出现在命令行参数**。
+struct CloudRequest {
+    token: String,
+    account_id: String,
+    worker_name: String,
+    bundle: String,
+    api_base: String,
+}
+
+fn cloud_request(cloud: &CloudUi) -> CloudRequest {
+    CloudRequest {
+        token: cloud.token.clone(),
+        account_id: cloud.account_id.trim().to_owned(),
+        worker_name: cloud.worker_name.trim().to_owned(),
+        bundle: cloud.bundle.trim().to_owned(),
+        api_base: cloud.api_base.trim().to_owned(),
+    }
+}
+
+/// 把非空配置项拼到命令行；Token 始终只走环境变量。
+fn cloud_command(action: &[&str], req: &CloudRequest, with_bundle: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+    cmd.args(action).env("JITA_CF_API_TOKEN", &req.token);
+    if !req.account_id.is_empty() {
+        cmd.args(["--account-id", &req.account_id]);
+    }
+    if !req.worker_name.is_empty() {
+        cmd.args(["--worker-name", &req.worker_name]);
+    }
+    if !req.api_base.is_empty() {
+        cmd.args(["--api-base", &req.api_base]);
+    }
+    if with_bundle && !req.bundle.is_empty() {
+        cmd.args(["--bundle", &req.bundle]);
+    }
+    cmd
+}
+
+fn run_cloud(action: &'static [&'static str], req: CloudRequest, with_bundle: bool) -> Task<Message> {
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-                let exe = std::env::current_exe()?;
-                let out = std::process::Command::new(exe)
-                    .args(["cloud", "deploy"])
-                    .env("JITA_CF_API_TOKEN", &token)
-                    .output()?;
+                let out = cloud_command(action, &req, with_bundle).output()?;
                 Ok(format!(
                     "{}{}",
                     String::from_utf8_lossy(&out.stdout),
@@ -549,6 +678,14 @@ fn deploy_task(token: String) -> Task<Message> {
         },
         Message::CloudActionDone,
     )
+}
+
+fn deploy_task(req: CloudRequest) -> Task<Message> {
+    run_cloud(&["cloud", "deploy"], req, true)
+}
+
+fn destroy_task(req: CloudRequest) -> Task<Message> {
+    run_cloud(&["cloud", "destroy", "--yes"], req, false)
 }
 
 fn disconnect_task() -> Task<Message> {

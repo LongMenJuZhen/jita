@@ -127,6 +127,25 @@ node_name = "pc"         # 本机在池里的名字
 - 池概览页头的"coordinator 状态（延迟）"用同一份状态。
 - 所有按钮和输入框键盘可达；Token 输入框默认遮蔽，有"显示"开关，粘贴后不回显到任何日志。
 
+### 实现（hy4，2026-11-21）
+
+「多机」页已按本节落地，配置项全部在 GUI 内完成（不需要先会命令行）：
+
+- **未配置（单机）**：说明 + 完整配置表单：
+  - `Cloudflare API Token`（默认遮蔽，有「显示」开关，部署/销毁后自动清空、不保存）；
+  - `Account ID`（可留空，由 `jita cloud deploy` 调 `/accounts` 自动探测）；
+  - `Worker 名称`（默认 `jita-coordinator`；冒烟/多环境建议唯一名）；
+  - `Worker 包目录`（开发版必需：含 `shim.mjs` + `coordinator.wasm`；发布版嵌入包后可留空）；
+  - `API 地址`（默认官方，本地模拟时改）；
+  - 权限最小清单 + 「打开 Token 创建页」入口；部署按钮；销毁（二次确认）；「加入已有的池」。
+- **已连接**：地址 / 池 / 本机节点 / 仲裁者 / 名册；「测试连接」「断开（退回单机）」；「销毁 coordinator
+  （删除 Worker）」需再次输入 Token 并二次确认（断开只删本地配置，销毁才删 Cloudflare 资源）。
+- **错误展示**：子进程 stderr/stdout 原文直接显示（含 Cloudflare 返回的错误），不用笼统提示。
+- **Token 卫生**：只通过环境变量传给子进程，不出现在命令行参数、不落盘、不进日志；用完即清。
+
+**未实现（如实标注，不虚标）**：部署进度条与取消（子进程一次性返回）、延迟显示（`status_json` 暂无
+latency 字段）、已连接页的「升级 worker」按钮；这些留到后续阶段。
+
 ## 9. 实现阶段（每阶段一个提交，`cargo test --workspace` 全绿）
 
 1. **契约与服务端修复**：`jita-protocol` 增加 coordinator 请求/响应类型与**路由解析纯函数**（worker 是 WASM、native 跑不了 DO，所以解析逻辑放协议层，测试也在协议层跑）；worker 修路由（动作与 session id 分开，如 `/s/{id}/renew`）、改用服务端时钟、用真实 session id 初始化 DO、加 `/health`；先写测试证明路由问题确实存在，再修。
@@ -168,3 +187,4 @@ node_name = "pc"         # 本机在池里的名字
 11. **节点身份持久化**：原设计说「沿用节点已有的 ed25519 身份」但没说怎么存。实现落 `~/.config/jita/node.key`（0600，64 字节 = ed25519 + x25519 私钥），`NodeIdentity` 加 `from_secret_bytes`/`*_secret_bytes`；部署后用这把公钥调 `/pool/init` 登记首个节点，签名验签才对得上。
 12. **worker 包嵌入**：发布流程（CI 产出 WASM 并 `include_bytes!`）尚未接；开发环境 `jita cloud deploy` 用 `--bundle <目录>` 指向 worker-build 产物，没有时明确打印跳过原因，不假装部署成功。
 13. **真实账号**：用户未提供 Cloudflare 账号/Token，部署用本地模拟 Cloudflare API 端到端验证请求格式（端点、Authorization、multipart metadata、secret、子域）；真实冒烟仅在 `JITA_CF_TEST_TOKEN` 时运行。
+14. **GUI 配置表单**（2026-11-21）：多机页从「只有 Token + 地址」补齐为完整配置——Token（遮蔽/显示/用完即清）、Account ID、Worker 名、Worker 包目录（开发版必需）、API 地址；权限最小清单 + Token 创建页入口；部署/销毁完整参数透传（Token 只走环境变量，不进命令行/日志）；销毁二次确认；部署错误原文展示。真窗口验收见 `docs/story-shots/37`–`39` 与 `docs/desktop-story-report.md`。
