@@ -18,9 +18,32 @@ use crate::node::default_sessions_dir;
 pub enum Overlay {
     None,
     NewSession,
-    Settings,
-    MultiNode,
     AgentSelect,
+}
+
+/// 主区域页面：会话 / 设置。设置类内容常驻主区域，不再用独立浮层
+/// （用户反馈：配置不该放顶层窗口）。
+/// 平台相关的快捷键标签：macOS 用 `⌘` / `⇧`，其它平台用 `Ctrl` / `Shift`。
+/// 绑定本身用 iced 的 `Modifiers::COMMAND`（Linux = Ctrl），文案必须跟平台一致，
+/// 不能硬编码 Mac 符号（用户反馈「怎么默认 mac 快捷键」）。
+pub(crate) fn key_label(spec: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    let parts: Vec<String> = spec
+        .split('+')
+        .map(|k| match k {
+            "cmd" | "ctrl" => if mac { "⌘".into() } else { "Ctrl".into() },
+            "shift" => if mac { "⇧".into() } else { "Shift".into() },
+            "alt" => if mac { "⌥".into() } else { "Alt".into() },
+            other => other.to_uppercase(),
+        })
+        .collect();
+    parts.join(if mac { "" } else { "+" })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MainView {
+    Sessions,
+    Settings,
 }
 
 /// `jita cloud status` 的投影（界面只读这个，不自己造状态）。
@@ -105,6 +128,8 @@ pub struct State {
     pub timeline: Vec<TimelineRow>,
     pub draft: String,
     pub overlay: Overlay,
+    /// 主区域当前页面（会话 / 设置）
+    pub view: MainView,
     pub settings: SettingsState,
     pub new_title: String,
     pub new_workspace: String,
@@ -169,6 +194,7 @@ impl State {
             timeline,
             draft: String::new(),
             overlay: Overlay::None,
+            view: MainView::Sessions,
             settings,
             new_title: String::new(),
             new_workspace: String::new(),
@@ -257,6 +283,7 @@ pub enum Message {
     SettingsTest,
     // 「多机」页（文档 13 第 8 节）
     OpenMultiNode,
+    CloseSettings,
     // agent 选择（文档 15）
     OpenAgentSelect,
     SelectAgent(String),
@@ -274,6 +301,7 @@ pub enum Message {
     CloudDestroyConfirm,
     CloudDestroyCancel,
     CloudOpenTokenPage,
+    CloudOpenDashboard,
     CloudJoinUrl(String),
     CloudRefresh(CloudSnapshot),
     CloudDeploy,
@@ -298,8 +326,8 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 // 会话状态由日志决定，无需额外写状态
             }
             let _ = (before, sessions_before);
-            // 多机页打开时每 5 秒刷新一次 coordinator 状态（不每 200ms 打一次）
-            if state.overlay == Overlay::MultiNode
+            // 设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新一次 coordinator 状态
+            if state.view == MainView::Settings
                 && !state.cloud.busy
                 && state
                     .cloud
@@ -359,6 +387,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::SelectSession(id) => {
             state.selected = Some(id);
+            state.view = MainView::Sessions;
             state.refresh();
             Task::none()
         }
@@ -385,8 +414,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::CreateSession => create_session(state),
         Message::OpenSettings => {
-            state.overlay = Overlay::Settings;
+            state.view = MainView::Settings;
             state.settings.status.clear();
+            Task::none()
+        }
+        Message::CloseSettings => {
+            state.view = MainView::Sessions;
             Task::none()
         }
         Message::CloseOverlay => {
@@ -457,7 +490,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenMultiNode => {
-            state.overlay = Overlay::MultiNode;
+            // 设置页里的「多机 · Cloudflare」分区；高级配置展开便于开发版填包目录
+            state.view = MainView::Settings;
+            state.cloud.advanced = true;
             state.cloud.note.clear();
             state.cloud.last_poll = Some(Instant::now());
             refresh_cloud()
@@ -507,6 +542,14 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::CloudOpenTokenPage => {
             let url = "https://dash.cloudflare.com/profile/api-tokens";
+            match std::process::Command::new("xdg-open").arg(url).spawn() {
+                Ok(_) => state.cloud.note = format!("已在浏览器打开：{url}"),
+                Err(e) => state.cloud.note = format!("打开浏览器失败（{e}）：{url}"),
+            }
+            Task::none()
+        }
+        Message::CloudOpenDashboard => {
+            let url = "https://dash.cloudflare.com";
             match std::process::Command::new("xdg-open").arg(url).spawn() {
                 Ok(_) => state.cloud.note = format!("已在浏览器打开：{url}"),
                 Err(e) => state.cloud.note = format!("打开浏览器失败（{e}）：{url}"),
@@ -726,6 +769,8 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
         if state.overlay != Overlay::None {
             state.overlay = Overlay::None;
+        } else if state.view == MainView::Settings {
+            state.view = MainView::Sessions;
         } else {
             state.draft.clear();
         }
@@ -755,10 +800,10 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
         return Task::none();
     }
     if cmd && shift && char_is(&key, 'k') {
-        state.overlay = if state.overlay == Overlay::Settings {
-            Overlay::None
+        state.view = if state.view == MainView::Settings {
+            MainView::Sessions
         } else {
-            Overlay::Settings
+            MainView::Settings
         };
         return Task::none();
     }
@@ -917,7 +962,7 @@ fn submit(state: &mut State) -> Task<Message> {
         task = expanded;
     }
     if state.selected.is_none() {
-        state.notice = Some("先按 ⌘N 新建一个会话".into());
+        state.notice = Some(format!("先按 {} 新建一个会话", key_label("cmd+n")));
         return Task::none();
     }
     let session = state.selected.clone().unwrap();

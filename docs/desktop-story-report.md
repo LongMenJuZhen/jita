@@ -284,3 +284,18 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 > 说明：本页为**纯配置/交互改动**，按项目约定界面不做单元测试，验收全部走真窗口。未实现项（部署进度条与取消、
 > 延迟显示、已连接页「升级 worker」）已在 `docs/13` 第 8 节如实标注，不虚标。
 
+## 设置页主区域化 + 快捷键平台化验收（2026-11-21）
+
+用户反馈两点后调整：① 配置类内容不该放顶层浮层；② 界面不应默认显示 Mac 快捷键。改动与验收：
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| 设置为主区域页面 | `Ctrl+Shift+M` | 主区域直接成为设置页（无遮罩、非弹窗），左侧会话轨道仍在；页头有 `Cloudflare 控制台`、`创建 API Token`、`← 返回会话 Esc`；模型提供方与「多机 · Cloudflare」同页 | `40-settings-cloudflare.png` |
+| 返回会话（按钮） | 点页头「← 返回会话 Esc」 | 主区域回到会话空状态，composer 恢复；`selected` 不变（有会话时回到原会话） | `41-settings-back.png` |
+| 返回会话（Esc） | `Ctrl+Shift+M` → `Esc` | 同样回到会话页（键盘路径） | 同 `41` |
+| 快捷键平台化 | 观察状态带与 composer | Linux 上显示 **`Ctrl+Shift+A` / `Ctrl+Shift+M` / `Ctrl+Shift+K` / `Ctrl+N`**，composer 提示 `Ctrl+.` 停止、`Ctrl+N` 新会话；不再出现 `⌘`；macOS 构建仍显示 `⌘`/`⇧` | `40` / `41` |
+
+> 说明：绑定本身一直是 iced 的 `Modifiers::COMMAND`（Linux = Ctrl），只是标签硬编码了 Mac 符号；
+> 现在统一走 `state.rs::key_label()` 按平台生成。点击左侧会话轨道返回也已在 `SelectSession` 里接线
+> （当前隔离会话目录为空，轨道无会话可点，未单独截图）。
+

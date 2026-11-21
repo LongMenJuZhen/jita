@@ -12,7 +12,7 @@ pub fn run(open_settings: bool) -> iced::Result {
         move || {
             let mut state = State::new();
             if open_settings {
-                state.overlay = crate::gui::state::Overlay::Settings;
+                state.view = crate::gui::state::MainView::Settings;
             }
             state
         },

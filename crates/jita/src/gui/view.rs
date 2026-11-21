@@ -7,33 +7,35 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 
 use crate::gui::node::TimelineRow;
-use crate::gui::state::{Message, Overlay, State};
+use crate::gui::state::{key_label, MainView, Message, Overlay, State};
 use crate::gui::theme::{self, c, fs, sp, *};
 
 pub fn view(state: &State) -> Element<'_, Message> {
-    let base = column![
-        status_band(state),
-        row![rail(state), main_area(state), drawer(state)]
-            .height(Length::Fill)
-            .spacing(0),
-        mention_bar(state),
-        composer(state),
-    ]
-    .spacing(0)
-    .into();
+    let main: Element<'_, Message> = match state.view {
+        MainView::Sessions => main_area(state),
+        MainView::Settings => settings_page(state),
+    };
+    let core = row![rail(state), main, drawer(state)]
+        .height(Length::Fill)
+        .spacing(0);
+    // 设置是主区域页面（不再用独立浮层）；只有新建会话/agent 选择保留浮层。
+    let base: Element<'_, Message> = if state.view == MainView::Settings {
+        column![status_band(state), core].spacing(0).into()
+    } else {
+        column![
+            status_band(state),
+            core,
+            mention_bar(state),
+            composer(state),
+        ]
+        .spacing(0)
+        .into()
+    };
 
     match state.overlay {
         Overlay::None => base,
         Overlay::NewSession => {
             let card = new_session_card(state);
-            overlay(base, card)
-        }
-        Overlay::Settings => {
-            let card = settings_card(state);
-            overlay(base, card)
-        }
-        Overlay::MultiNode => {
-            let card = multi_node_card(state);
             overlay(base, card)
         }
         Overlay::AgentSelect => {
@@ -109,25 +111,25 @@ fn status_band(state: &State) -> Element<'_, Message> {
         .map(|a| a.name.as_str())
         .unwrap_or(&state.agent_id);
     band_row = band_row.push(
-        button(text(format!("{agent_name} ⌘⇧A")).size(fs::META))
+        button(text(format!("{agent_name} {}", key_label("cmd+shift+a"))).size(fs::META))
             .on_press(Message::OpenAgentSelect)
             .style(outline_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text("多机 ⌘⇧M").size(fs::META))
+        button(text(format!("多机 {}", key_label("cmd+shift+m"))).size(fs::META))
             .on_press(Message::OpenMultiNode)
             .style(ghost_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text("凭据 ⌘⇧K").size(fs::META))
+        button(text(format!("凭据 {}", key_label("cmd+shift+k"))).size(fs::META))
             .on_press(Message::OpenSettings)
             .style(outline_button)
             .padding([sp::S1, sp::S3]),
     );
     band_row = band_row.push(
-        button(text("＋ 新会话 ⌘N").size(fs::SMALL))
+        button(text(format!("＋ 新会话 {}", key_label("cmd+n"))).size(fs::SMALL))
             .on_press(Message::OpenNewSession)
             .style(primary_button)
             .padding([sp::S1, sp::S3]),
@@ -233,11 +235,11 @@ fn empty_state(state: &State) -> Element<'_, Message> {
         text(hint).size(fs::BODY).color(c::TEXT_2),
         Space::new().height(sp::S3),
         row![
-            button(text("新建会话 ⌘N").size(fs::SMALL))
+            button(text(format!("新建会话 {}", key_label("cmd+n"))).size(fs::SMALL))
                 .on_press(Message::OpenNewSession)
                 .style(primary_button)
                 .padding([sp::S2, sp::S4]),
-            button(text("配置模型 ⌘⇧K").size(fs::SMALL))
+            button(text(format!("配置模型 {}", key_label("cmd+shift+k"))).size(fs::SMALL))
                 .on_press(Message::OpenSettings)
                 .style(outline_button)
                 .padding([sp::S2, sp::S4]),
@@ -420,7 +422,7 @@ fn drawer(state: &State) -> Element<'_, Message> {
                 .size(fs::SMALL)
                 .color(c::TEXT_2),
             Space::new().height(sp::S3),
-            text("⌘\\ 收起").size(fs::META).color(c::TEXT_3),
+            text(format!("{} 收起", key_label("cmd+\\"))).size(fs::META).color(c::TEXT_3),
         ]
         .spacing(sp::S2),
     )
@@ -455,10 +457,13 @@ fn mention_bar(state: &State) -> Element<'_, Message> {
 }
 
 fn composer(state: &State) -> Element<'_, Message> {
+    // text_input 的 placeholder 是 &str，这里用平台常量避免临时 String
     let placeholder = if state.slash_hint {
         "/new · /stop · /settings"
-    } else {
+    } else if cfg!(target_os = "macos") {
         "给 agent 下一条指令…（⏎ 发送，⌘. 停止，⌘N 新会话）"
+    } else {
+        "给 agent 下一条指令…（⏎ 发送，Ctrl+. 停止，Ctrl+N 新会话）"
     };
     container(
         row![
@@ -575,7 +580,7 @@ fn new_session_card(state: &State) -> Element<'_, Message> {
     overlay_card("新会话", content.into())
 }
 
-fn settings_card(state: &State) -> Element<'_, Message> {
+fn settings_section(state: &State) -> Element<'_, Message> {
     let s = &state.settings;
     let content = column![
         row![
@@ -674,29 +679,73 @@ fn settings_card(state: &State) -> Element<'_, Message> {
         .color(if s.status_ok { c::OK } else { c::DANGER }),
     ]
     .spacing(sp::S1);
-    overlay_card("凭据 · 模型提供方", content.into())
+    content.into()
+}
+
+/// 设置页（主区域，不再用浮层）：模型提供方 + 多机 · Cloudflare 同页。
+fn settings_page(state: &State) -> Element<'_, Message> {
+    let mut col = column![
+        row![
+            text("设置").size(fs::TITLE).color(c::TEXT_1),
+            Space::new().width(Length::Fill),
+            // Cloudflare 入口放页头：不用滚到多机分区就能看到
+            button(text("Cloudflare 控制台").size(fs::META))
+                .on_press(Message::CloudOpenDashboard)
+                .style(outline_button)
+                .padding([sp::S1, sp::S2]),
+            button(text("创建 API Token").size(fs::META))
+                .on_press(Message::CloudOpenTokenPage)
+                .style(ghost_button)
+                .padding([sp::S1, sp::S2]),
+            button(text("← 返回会话 Esc").size(fs::META))
+                .on_press(Message::CloseSettings)
+                .style(ghost_button),
+        ]
+        .align_y(Alignment::Center),
+        Space::new().height(sp::S3),
+        text("模型提供方").size(fs::BODY).color(c::TEXT_1),
+        Space::new().height(sp::S1),
+    ]
+    .spacing(sp::S2)
+    .padding([sp::S5, sp::S6])
+    .max_width(760.0);
+
+    col = col.push(settings_section(state));
+
+    col = col.push(Space::new().height(sp::S6));
+    col = col.push(text("多机 · Cloudflare").size(fs::BODY).color(c::TEXT_1));
+    col = col.push(
+        text(
+            "单机已完整可用，多机才需要 Cloudflare。部署 coordinator 后，\
+             节点掉线时热备会在约 30 秒内从最近检查点接管。",
+        )
+        .size(fs::META)
+        .color(c::TEXT_2),
+    );
+    col = col.push(Space::new().height(sp::S2));
+    col = col.push(multi_node_section(state));
+
+    container(
+        container(scrollable(col).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(window_style)
+    .into()
 }
 
 /// 「多机」页（文档 13 第 8 节）：配置表单（Token/Account/Worker/包目录/API 地址）、
 /// 部署与销毁、单机/已连接状态。Token 只存内存、用完即清、不进日志。
-fn multi_node_card(state: &State) -> Element<'_, Message> {
+fn multi_node_section(state: &State) -> Element<'_, Message> {
     let cloud = &state.cloud;
     let snap = &cloud.snapshot;
     let mut col = column![].spacing(sp::S3);
 
     if snap.mode != "multi" {
         // 未配置（单机）
-        col = col.push(
-            text("单机已完整可用，多机才需要 Cloudflare")
-                .size(fs::BODY)
-                .color(c::TEXT_1),
-        );
-        col = col.push(
-            text("部署 coordinator 后，节点掉线时热备会在约 30 秒内从最近检查点接管。")
-                .size(fs::META)
-                .color(c::TEXT_2),
-        );
-
         // —— Token（部署与销毁共用，不保存）——
         col = col.push(Space::new().height(sp::S2));
         col = col.push(field(
@@ -733,13 +782,17 @@ fn multi_node_card(state: &State) -> Element<'_, Message> {
         );
         col = col.push(
             row![
-                button(text("打开 Token 创建页").size(fs::META))
+                button(text("打开 Cloudflare 控制台").size(fs::META))
+                    .on_press(Message::CloudOpenDashboard)
+                    .style(ghost_button),
+                button(text("创建 API Token").size(fs::META))
                     .on_press(Message::CloudOpenTokenPage)
                     .style(ghost_button),
-                text("dash.cloudflare.com/profile/api-tokens")
+                text("dash.cloudflare.com")
                     .size(fs::META)
                     .color(c::TEXT_3),
             ]
+            .spacing(sp::S2)
             .align_y(Alignment::Center),
         );
 
@@ -975,18 +1028,14 @@ fn multi_node_card(state: &State) -> Element<'_, Message> {
     if cloud.busy {
         col = col.push(text("处理中…").size(fs::META).color(c::ACCENT));
     }
-    // 配置项 + 说明在 560 宽的卡片里会超屏：限高滚动，键盘仍可达。
-    overlay_card(
-        "多机 · coordinator",
-        scrollable(col).height(Length::Fixed(460.0)).into(),
-    )
+    col.into()
 }
 
 /// agent 选择浮层（文档 15）：主 agent 可切换，子 agent 用 @ 提及。
 fn agent_select_card(state: &State) -> Element<'_, Message> {
     let mut col = column![
         text("选择 agent").size(fs::BODY).color(c::TEXT_1),
-        text("⌘⇧A 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。")
+        text(format!("{} 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。", key_label("cmd+shift+a")))
             .size(fs::META)
             .color(c::TEXT_2),
         Space::new().height(sp::S3),
