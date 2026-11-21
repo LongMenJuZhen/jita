@@ -771,6 +771,25 @@ fn settings_card(state: &State) -> Element<'_, Message> {
         );
     }
 
+    // 左栏底部固定 Cloudflare 入口：不用切到「多机」分类也能跳转
+    left = left.push(Space::new().height(Length::Fill));
+    left = left
+        .push(
+            button(text("打开 Cloudflare 控制台").size(fs::SMALL).color(c::TEXT_2))
+                .on_press(Message::CloudOpenDashboard)
+                .style(ghost_button)
+                .padding([sp::S1, sp::S2])
+                .width(Length::Fill),
+        )
+        .push(
+            button(text("创建 API Token").size(fs::SMALL).color(c::TEXT_2))
+                .on_press(Message::CloudOpenTokenPage)
+                .style(ghost_button)
+                .padding([sp::S1, sp::S2])
+                .width(Length::Fill),
+        )
+        .height(Length::Fill);
+
     let right: Element<'_, Message> = match state.settings_tab {
         SettingsTab::Provider => settings_section(state),
         SettingsTab::Cloud => multi_node_section(state),
