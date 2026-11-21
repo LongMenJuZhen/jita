@@ -10,7 +10,7 @@ use jita_protocol::ProviderSettings;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::gui::keys::KeyMap;
+use crate::gui::keys::{Chord, KeyMap, Resolution, Stroke, CHORD_TIMEOUT};
 use crate::gui::node::{NodeHandle, TimelineRow};
 use crate::link::SessionSummary;
 use crate::node::default_sessions_dir;
@@ -20,6 +20,13 @@ pub enum Overlay {
     None,
     NewSession,
     AgentSelect,
+}
+
+/// 多键 chord 等待状态（Zed 风格：1 秒超时）。
+#[derive(Clone, Debug)]
+pub struct PendingChord {
+    pub strokes: Vec<Stroke>,
+    pub since: Instant,
 }
 
 /// 主区域页面：会话 / 设置。设置类内容常驻主区域，不再用独立浮层
@@ -114,8 +121,12 @@ pub struct State {
     pub overlay: Overlay,
     /// 主区域当前页面（会话 / 设置）
     pub view: MainView,
-    /// 快捷键映射（默认 + `shortcuts.toml` 覆盖；启动时加载一次）
+    /// 快捷键映射（默认 + `keymap.json`；启动时加载一次）
     pub keys: KeyMap,
+    /// 正在等待第二/第三个键的 chord
+    pub pending_chord: Option<PendingChord>,
+    /// 状态带上的 chord 提示（如 `Ctrl+K …`）
+    pub chord_hint: Option<String>,
     pub settings: SettingsState,
     pub new_title: String,
     pub new_workspace: String,
@@ -182,6 +193,8 @@ impl State {
             overlay: Overlay::None,
             view: MainView::Sessions,
             keys: KeyMap::load(),
+            pending_chord: None,
+            chord_hint: None,
             settings,
             new_title: String::new(),
             new_workspace: String::new(),
@@ -289,6 +302,7 @@ pub enum Message {
     CloudDestroyCancel,
     CloudOpenTokenPage,
     CloudOpenDashboard,
+    OpenKeymap,
     CloudJoinUrl(String),
     CloudRefresh(CloudSnapshot),
     CloudDeploy,
@@ -313,6 +327,25 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 // 会话状态由日志决定，无需额外写状态
             }
             let _ = (before, sessions_before);
+            // 多键 chord 超时：执行已精确匹配的前缀动作（Zed 也是 1 秒）
+            if let Some(pending) = state.pending_chord.as_ref() {
+                if pending.since.elapsed() >= CHORD_TIMEOUT {
+                    let chord = Chord(pending.strokes.clone());
+                    let action = {
+                        let active = active_contexts(state);
+                        state
+                            .keys
+                            .exact(&active, &chord)
+                            .and_then(|r| r.action.clone())
+                    };
+                    let digit = digit_from_chord(&chord);
+                    state.pending_chord = None;
+                    state.chord_hint = None;
+                    if let Some(action) = action {
+                        return run_action(state, &action, digit);
+                    }
+                }
+            }
             // 设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新一次 coordinator 状态
             if state.view == MainView::Settings
                 && !state.cloud.busy
@@ -543,6 +576,25 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::OpenKeymap => {
+            let path = KeyMap::path();
+            if !path.exists() {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&path, "[]\n");
+            }
+            match std::process::Command::new("xdg-open").arg(&path).spawn() {
+                Ok(_) => state.notice = Some(format!("已打开 keymap：{}", path.display())),
+                Err(e) => {
+                    state.notice = Some(format!(
+                        "打开编辑器失败（{e}）；文件路径：{}",
+                        path.display()
+                    ))
+                }
+            }
+            Task::none()
+        }
         Message::CloudDestroyRequest => {
             if state.cloud.token.trim().is_empty() {
                 state.cloud.note = "销毁 Worker 也需要 API Token（不会保存）".into();
@@ -741,91 +793,148 @@ fn disconnect_task() -> Task<Message> {
 }
 
 fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
-    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-        key, modifiers, ..
-    }) = event
-    else {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return Task::none();
     };
-    let keys = &state.keys;
+    let Some(stroke) = Stroke::from_iced(&key, modifiers) else {
+        return Task::none();
+    };
+    let mut strokes = state
+        .pending_chord
+        .as_ref()
+        .map(|p| p.strokes.clone())
+        .unwrap_or_default();
+    strokes.push(stroke);
+    let chord = Chord(strokes);
 
-    // Esc（可配置 id: close）
-    if keys.matches("close", &key, modifiers) {
-        if state.overlay != Overlay::None {
-            state.overlay = Overlay::None;
-        } else if state.view == MainView::Settings {
-            state.view = MainView::Sessions;
-        } else {
-            state.draft.clear();
+    enum Outcome {
+        Execute(Option<String>, Option<usize>),
+        Pending,
+        None,
+    }
+    let outcome = {
+        let active = active_contexts(state);
+        match state.keys.resolve(&active, &chord) {
+            Resolution::Execute(rule) => {
+                Outcome::Execute(rule.action.clone(), digit_from_chord(&chord))
+            }
+            Resolution::Pending => Outcome::Pending,
+            Resolution::None => Outcome::None,
         }
-        return Task::none();
-    }
-    // Tab（可配置 id: complete）：补全 @ 提及，否则循环切换主 agent
-    if keys.matches("complete", &key, modifiers) && state.overlay == Overlay::None {
-        if let Some(m) = state.mentions.first().cloned() {
-            return update(state, Message::PickMention(m));
+    };
+
+    match outcome {
+        Outcome::Execute(action, digit) => {
+            state.pending_chord = None;
+            state.chord_hint = None;
+            match action {
+                Some(action) => run_action(state, &action, digit),
+                None => Task::none(), // keymap 里的 null：显式禁用
+            }
         }
-        let ids: Vec<String> = state
-            .agent_registry
-            .selectable()
-            .into_iter()
-            .map(|a| a.id.clone())
-            .collect();
-        if !ids.is_empty() {
-            let next = ids
-                .iter()
-                .position(|x| *x == state.agent_id)
-                .map(|i| ids[(i + 1) % ids.len()].clone())
-                .unwrap_or_else(|| ids[0].clone());
-            return update(state, Message::SelectAgent(next));
+        Outcome::Pending => {
+            state.chord_hint = Some(chord.label());
+            state.pending_chord = Some(PendingChord {
+                strokes: chord.0,
+                since: Instant::now(),
+            });
+            Task::none()
         }
-        return Task::none();
-    }
-    if keys.matches("settings", &key, modifiers) {
-        state.view = if state.view == MainView::Settings {
-            MainView::Sessions
-        } else {
-            MainView::Settings
-        };
-        return Task::none();
-    }
-    if keys.matches("multi_node", &key, modifiers) {
-        return update(state, Message::OpenMultiNode);
-    }
-    if keys.matches("agent_select", &key, modifiers) {
-        return update(state, Message::OpenAgentSelect);
-    }
-    if keys.matches("new_session", &key, modifiers) {
-        return update(state, Message::OpenNewSession);
-    }
-    if keys.matches("stop", &key, modifiers) {
-        return update(state, Message::StopTurn);
-    }
-    if keys.matches("inspector", &key, modifiers) {
-        return update(state, Message::ToggleInspector);
-    }
-    // 文本输入焦点在浮层 / composer 时，字符键不应触发 A / R / 数字切换
-    let typing = state.overlay != Overlay::None || !state.draft.is_empty();
-    if !typing {
-        if keys.matches("approve", &key, modifiers) {
-            return update(state, Message::Approve);
+        Outcome::None => {
+            // chord 中途按错（Zed 行为：清除等待、不执行）；不是 chord 则完全放行
+            state.pending_chord = None;
+            state.chord_hint = None;
+            Task::none()
         }
-        if keys.matches("reject", &key, modifiers) {
-            return update(state, Message::Reject);
+    }
+}
+
+/// 当前 UI 上下文（Zed 风格的简化版：没有 context 树，只有层）。
+fn active_contexts(state: &State) -> Vec<&'static str> {
+    let mut v = vec!["Global"];
+    match state.view {
+        MainView::Sessions => v.push("Sessions"),
+        MainView::Settings => v.push("Settings"),
+    }
+    if state.overlay != Overlay::None {
+        v.push("Overlay");
+    }
+    v
+}
+
+fn digit_from_chord(chord: &Chord) -> Option<usize> {
+    chord
+        .0
+        .last()
+        .and_then(|s| s.key.parse::<usize>().ok())
+        .filter(|n| (1..=9).contains(n))
+}
+
+/// keymap 里的 action → 现有 Message/状态逻辑。
+fn run_action(state: &mut State, action: &str, digit: Option<usize>) -> Task<Message> {
+    match action {
+        "settings.open" => {
+            if state.view == MainView::Settings {
+                state.view = MainView::Sessions;
+            } else {
+                state.view = MainView::Settings;
+                state.settings.status.clear();
+            }
+            Task::none()
         }
-        if let Some(n) = digit(&key) {
+        "settings.multi_node" => update(state, Message::OpenMultiNode),
+        "settings.close" => {
+            if state.overlay != Overlay::None {
+                state.overlay = Overlay::None;
+            } else if state.view == MainView::Settings {
+                state.view = MainView::Sessions;
+            } else {
+                state.draft.clear();
+            }
+            Task::none()
+        }
+        "agent.select" => update(state, Message::OpenAgentSelect),
+        "session.new" => update(state, Message::OpenNewSession),
+        "session.stop" => update(state, Message::StopTurn),
+        "session.approve" => update(state, Message::Approve),
+        "session.reject" => update(state, Message::Reject),
+        "inspector.toggle" => update(state, Message::ToggleInspector),
+        "completion.tab" => {
+            if state.overlay != Overlay::None {
+                return Task::none();
+            }
+            if let Some(m) = state.mentions.first().cloned() {
+                return update(state, Message::PickMention(m));
+            }
+            let ids: Vec<String> = state
+                .agent_registry
+                .selectable()
+                .into_iter()
+                .map(|a| a.id.clone())
+                .collect();
+            if !ids.is_empty() {
+                let next = ids
+                    .iter()
+                    .position(|x| *x == state.agent_id)
+                    .map(|i| ids[(i + 1) % ids.len()].clone())
+                    .unwrap_or_else(|| ids[0].clone());
+                return update(state, Message::SelectAgent(next));
+            }
+            Task::none()
+        }
+        "session.select_digit" => {
+            let Some(n) = digit else {
+                return Task::none();
+            };
             if let Some(s) = state.sessions.get(n.saturating_sub(1)) {
                 return update(state, Message::SelectSession(s.session_id.clone()));
             }
+            Task::none()
         }
-    }
-    Task::none()
-}
-
-fn digit(key: &keyboard::Key) -> Option<usize> {
-    match key {
-        keyboard::Key::Character(s) => s.parse::<usize>().ok().filter(|n| (1..=9).contains(n)),
-        _ => None,
+        other => {
+            state.notice = Some(format!("未知快捷键动作：{other}"));
+            Task::none()
+        }
     }
 }
 
@@ -937,7 +1046,7 @@ fn submit(state: &mut State) -> Task<Message> {
         task = expanded;
     }
     if state.selected.is_none() {
-        state.notice = Some(format!("先按 {} 新建一个会话", state.keys.label("new_session")));
+        state.notice = Some(format!("先按 {} 新建一个会话", state.keys.label("session.new")));
         return Task::none();
     }
     let session = state.selected.clone().unwrap();

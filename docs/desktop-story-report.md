@@ -313,3 +313,20 @@ instruction 回退语义的命令级可见证据（真实 `jita agent config` �
 > 说明：本轮之后 `state.rs` 的所有按键判断都改为 `state.keys.matches(id, ...)`，
 > 界面文案改为 `state.keys.label(id)`；`char_is` 与硬编码 `cmd && shift && ...` 已删除。
 
+## Zed 风格 keymap 验收（2026-11-21）
+
+用户要求「像 Zed 一样」后重做快捷键管理：JSON keymap、context、chord、平台块、`null` 禁用、
+后定义/更具体优先、前缀等待 1 秒、冲突提示、设置页可视化。
+
+| 场景 | 操作 | 断言（落在副作用上） | 截图 |
+| --- | --- | --- | --- |
+| chord | 隔离 `keymap.json` 写 `"ctrl-k ctrl-m": "settings.multi_node"` → 重启 → 按 `Ctrl+K` | 状态带显示 **`Ctrl+K …`**（pending）；顶栏「多机」自动显示 `Ctrl+K Ctrl+M` | `45-chord-pending.png` |
+| chord 完成 | 紧接着按 `Ctrl+M` | 设置页被打开（1 秒内两段） | 同 `44` |
+| `null` 禁用 | 同一 keymap 写 `"secondary-shift-m": null` → 按 `Ctrl+Shift+M` | 不打开设置页（默认绑定被禁用）；设置页「已禁用（null）」列出 `Ctrl+Shift+M · Global` | `44-keymap-zed.png` |
+| context 覆盖 | `{"context":"Settings","bindings":{"ctrl-alt-w":"settings.close"}}` | 设置页「关闭浮层/返回会话」显示 `Ctrl+Alt+W [Settings] 用户 / Esc [Global] 默认`——同一动作多 chord 都列出 | `44` |
+| 设置页可视化 | 滚到「快捷键」分区 | 每个动作显示 chord、context、来源（默认/用户）、`已禁用` 标记；路径与「打开 keymap.json」按钮可见 | `44` |
+
+> 诚实边界：context 仅 `Global`/`Sessions`/`Settings`/`Overlay` 与 `!`/`&&`/`||`/括号；
+> 不支持 Zed 的 context 树（`>`）、属性（`os == ...`）、`fn-`、`use_key_equivalents`、
+> `SendKeystrokes`、动作参数、可配置 chord 超时。已在 `docs/14` 如实标注。
+

@@ -73,6 +73,13 @@ fn status_band(state: &State) -> Element<'_, Message> {
     .color(c::TEXT_2);
 
     let mut band_row = row![dot, label].spacing(sp::S2).align_y(Alignment::Center);
+    if let Some(hint) = &state.chord_hint {
+        band_row = band_row.push(
+            text(format!("{hint} …"))
+                .size(fs::META)
+                .color(c::ACCENT),
+        );
+    }
     band_row = band_row.push(Space::new().width(Length::Fill));
     band_row = band_row.push(
         text(if state.configured() {
@@ -111,25 +118,25 @@ fn status_band(state: &State) -> Element<'_, Message> {
         .map(|a| a.name.as_str())
         .unwrap_or(&state.agent_id);
     band_row = band_row.push(
-        button(text(format!("{agent_name} {}", state.keys.label("agent_select"))).size(fs::META))
+        button(text(format!("{agent_name} {}", state.keys.label("agent.select"))).size(fs::META))
             .on_press(Message::OpenAgentSelect)
             .style(outline_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text(format!("多机 {}", state.keys.label("multi_node"))).size(fs::META))
+        button(text(format!("多机 {}", state.keys.label("settings.multi_node"))).size(fs::META))
             .on_press(Message::OpenMultiNode)
             .style(ghost_button)
             .padding([sp::S1, sp::S2]),
     );
     band_row = band_row.push(
-        button(text(format!("凭据 {}", state.keys.label("settings"))).size(fs::META))
+        button(text(format!("凭据 {}", state.keys.label("settings.open"))).size(fs::META))
             .on_press(Message::OpenSettings)
             .style(outline_button)
             .padding([sp::S1, sp::S3]),
     );
     band_row = band_row.push(
-        button(text(format!("＋ 新会话 {}", state.keys.label("new_session"))).size(fs::SMALL))
+        button(text(format!("＋ 新会话 {}", state.keys.label("session.new"))).size(fs::SMALL))
             .on_press(Message::OpenNewSession)
             .style(primary_button)
             .padding([sp::S1, sp::S3]),
@@ -235,11 +242,11 @@ fn empty_state(state: &State) -> Element<'_, Message> {
         text(hint).size(fs::BODY).color(c::TEXT_2),
         Space::new().height(sp::S3),
         row![
-            button(text(format!("新建会话 {}", state.keys.label("new_session"))).size(fs::SMALL))
+            button(text(format!("新建会话 {}", state.keys.label("session.new"))).size(fs::SMALL))
                 .on_press(Message::OpenNewSession)
                 .style(primary_button)
                 .padding([sp::S2, sp::S4]),
-            button(text(format!("配置模型 {}", state.keys.label("settings"))).size(fs::SMALL))
+            button(text(format!("配置模型 {}", state.keys.label("settings.open"))).size(fs::SMALL))
                 .on_press(Message::OpenSettings)
                 .style(outline_button)
                 .padding([sp::S2, sp::S4]),
@@ -422,7 +429,7 @@ fn drawer(state: &State) -> Element<'_, Message> {
                 .size(fs::SMALL)
                 .color(c::TEXT_2),
             Space::new().height(sp::S3),
-            text(format!("{} 收起", state.keys.label("inspector"))).size(fs::META).color(c::TEXT_3),
+            text(format!("{} 收起", state.keys.label("inspector.toggle"))).size(fs::META).color(c::TEXT_3),
         ]
         .spacing(sp::S2),
     )
@@ -710,12 +717,22 @@ fn settings_page(state: &State) -> Element<'_, Message> {
 
     col = col.push(settings_section(state));
 
-    // —— 快捷键（单一来源 keys.rs；支持 shortcuts.toml 覆盖）——
+    // —— 快捷键（Zed 风格 keymap.json：context + chord + null 禁用）——
     col = col.push(Space::new().height(sp::S6));
-    col = col.push(text("快捷键").size(fs::BODY).color(c::TEXT_1));
+    col = col.push(
+        row![
+            text("快捷键").size(fs::BODY).color(c::TEXT_1),
+            Space::new().width(Length::Fill),
+            button(text("打开 keymap.json").size(fs::META))
+                .on_press(Message::OpenKeymap)
+                .style(outline_button)
+                .padding([sp::S1, sp::S2]),
+        ]
+        .align_y(Alignment::Center),
+    );
     col = col.push(
         text(format!(
-            "配置文件：{}（[shortcuts] id = \"ctrl+alt+n\"；未写的用默认；改完重启生效）",
+            "Zed 风格：{}（JSON 数组；context / 空格分隔 chord / null 禁用 / linux|macos|windows 平台块）",
             crate::gui::keys::KeyMap::path().display()
         ))
         .size(fs::META)
@@ -724,11 +741,44 @@ fn settings_page(state: &State) -> Element<'_, Message> {
     if let Some(err) = &state.keys.error {
         col = col.push(text(err).size(fs::META).color(c::DANGER));
     }
+    if !state.keys.unknown_actions.is_empty() {
+        col = col.push(
+            text(format!("未知 action：{}", state.keys.unknown_actions.join(", ")))
+                .size(fs::META)
+                .color(c::DANGER),
+        );
+    }
+    if !state.keys.unknown_contexts.is_empty() {
+        col = col.push(
+            text(format!(
+                "未知 context：{}（支持 Global / Sessions / Settings / Overlay）",
+                state.keys.unknown_contexts.join(", ")
+            ))
+            .size(fs::META)
+            .color(c::DANGER),
+        );
+    }
     let conflicts = state.keys.conflicts();
     if !conflicts.is_empty() {
+        let name = |i: usize| {
+            state
+                .keys
+                .rules
+                .get(i)
+                .map(|r| {
+                    let act = r
+                        .action
+                        .as_deref()
+                        .and_then(crate::gui::keys::action)
+                        .map(|a| a.description)
+                        .unwrap_or("禁用");
+                    format!("{act} ({})", r.chord.label())
+                })
+                .unwrap_or_default()
+        };
         let list = conflicts
             .iter()
-            .map(|c| format!("{} ↔ {}", state.keys.label(c.first), state.keys.label(c.second)))
+            .map(|c| format!("{} ↔ {}", name(c.first), name(c.second)))
             .collect::<Vec<_>>()
             .join("；");
         col = col.push(
@@ -737,18 +787,76 @@ fn settings_page(state: &State) -> Element<'_, Message> {
                 .color(c::DANGER),
         );
     }
-    for (group, items) in crate::gui::keys::grouped_shortcuts() {
+    let disabled: Vec<_> = state
+        .keys
+        .rules
+        .iter()
+        .filter(|r| r.action.is_none())
+        .collect();
+    if !disabled.is_empty() {
+        col = col.push(Space::new().height(sp::S2));
+        col = col.push(text("已禁用（null）").size(fs::SMALL).color(c::TEXT_2));
+        for r in disabled {
+            col = col.push(
+                row![
+                    text(r.chord.label()).size(fs::META).color(c::TEXT_2),
+                    Space::new().width(Length::Fill),
+                    text(r.context_label()).size(fs::META).color(c::TEXT_3),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+    for (group, actions) in crate::gui::keys::grouped_actions() {
         col = col.push(Space::new().height(sp::S2));
         col = col.push(text(group).size(fs::SMALL).color(c::TEXT_2));
-        for s in items {
+        for a in actions {
+            let rules = state.keys.rules_for(a.id);
             let mut line = row![
-                text(state.keys.label(s.id)).size(fs::SMALL).color(c::TEXT_1),
+                text(a.description).size(fs::SMALL).color(c::TEXT_1),
                 Space::new().width(Length::Fill),
-                text(s.description).size(fs::META).color(c::TEXT_2),
             ]
             .align_y(Alignment::Center);
-            if state.keys.is_overridden(s.id) {
-                line = line.push(text("已覆盖").size(fs::META).color(c::ACCENT));
+            if rules.is_empty() {
+                line = line.push(text("未绑定").size(fs::META).color(c::TEXT_3));
+            } else if a.id == "session.select_digit" {
+                line = line.push(text("Alt+1 … Alt+9").size(fs::META).color(c::TEXT_2));
+            } else {
+                // 同一 action 可以绑多个不同 chord（Zed 语义）：一行内用 / 分隔，
+                // 同 chord+context 只显示优先级最高的一条。
+                let mut seen = std::collections::BTreeSet::new();
+                let mut labels = Vec::new();
+                for rule in rules.iter().rev() {
+                    if rule.action.is_none() {
+                        continue;
+                    }
+                    let key = (rule.chord.label(), rule.context_label());
+                    if !seen.insert(key.clone()) {
+                        continue;
+                    }
+                    let src = if rule.source == crate::gui::keys::Source::User {
+                        "用户"
+                    } else {
+                        "默认"
+                    };
+                    let disabled = state.keys.is_disabled(rule);
+                    labels.push(format!(
+                        "{} [{}] {}{}",
+                        key.0,
+                        key.1,
+                        src,
+                        if disabled { " · 已禁用" } else { "" }
+                    ));
+                }
+                if labels.is_empty() {
+                    line = line.push(text("未绑定").size(fs::META).color(c::TEXT_3));
+                } else {
+                    line = line.push(
+                        text(labels.join("  /  "))
+                            .size(fs::META)
+                            .color(c::TEXT_2),
+                    );
+                }
             }
             col = col.push(line);
         }
@@ -1077,7 +1185,7 @@ fn multi_node_section(state: &State) -> Element<'_, Message> {
 fn agent_select_card(state: &State) -> Element<'_, Message> {
     let mut col = column![
         text("选择 agent").size(fs::BODY).color(c::TEXT_1),
-        text(format!("{} 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。", state.keys.label("agent_select")))
+        text(format!("{} 打开此页；子 agent 也可以在输入框里用 @general / @explore 提及。", state.keys.label("agent.select")))
             .size(fs::META)
             .color(c::TEXT_2),
         Space::new().height(sp::S3),

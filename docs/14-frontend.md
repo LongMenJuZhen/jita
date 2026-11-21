@@ -82,30 +82,50 @@ kill 掉子进程，时间线出现「已停止」，状态变「最近」。之
 | `⌘⇧M` / `Ctrl+Shift+M` | 设置 →「多机 · Cloudflare」 |
 | `⌘⇧A` / `Ctrl+Shift+A` | 选择 agent |
 | `⌘\` / `Ctrl+\` | 收起 / 展开细节抽屉 |
-| `⌘1…9` / `Ctrl+1…9` | 切换会话 |
-| `A` / `R` | 批准 / 拒绝当前外部操作 |
-| `Esc` | 关闭浮层 / 清空 composer |
+| `Alt+1…9` | 切换会话 |
+| `Ctrl+Alt+A` / `Ctrl+Alt+R` | 批准 / 拒绝当前外部操作（避开裸字符键，见下） |
+| `Esc` | 关闭浮层 / 返回会话 / 清空输入 |
 | `/` | composer 命令提示 |
 
 所有高频动作都能不用鼠标完成——这也是真窗口验收用键鼠注入而不是脆弱坐标点击的前提。
 
-### 快捷键管理（2026-11-21）
+### 快捷键管理（Zed 风格 keymap，2026-11-21）
 
-- **单一来源**：`crates/jita/src/gui/keys.rs::SHORTCUTS`（`id` / 默认 `spec` / 说明 / 分组）。
-  绑定匹配与界面标签都从这里读，不再散落硬编码。`cmd` 表示平台主修饰键
-  （macOS ⌘ / 其它 Ctrl）。
-- **用户覆盖**：`~/.config/jita/shortcuts.toml`（与 `provider.toml` 同目录；
-  `JITA_SHORTCUTS_CONFIG` 可直接指定文件）：
-  ```toml
-  [shortcuts]
-  multi_node = "ctrl+alt+m"
-  new_session = "ctrl+alt+n"
+- **文件**：`~/.config/jita/keymap.json`（与 `provider.toml` 同目录；`JITA_KEYMAP` 可直接指定）。
+  JSON 数组，每项 `{ "context": ..., "bindings": { ... } }`：
+
+  ```json
+  [
+    { "bindings": { "secondary-shift-m": "settings.multi_node" } },
+    { "context": "Settings", "bindings": { "ctrl-alt-w": "settings.close" } },
+    { "context": "Global", "bindings": {
+        "ctrl-k ctrl-m": "settings.multi_node",
+        "secondary-shift-m": null,
+        "linux": { "ctrl-alt-p": "session.new" },
+        "macos": { "cmd-alt-p": "session.new" }
+    } }
+  ]
   ```
-  未写的 `id` 用默认；改完重启生效。
-- **冲突检测**：两个 `id` 绑定到同一按键时，设置页「快捷键」分区红色提示，不静默覆盖。
-- **解析失败**：配置写错时保留默认绑定，并在设置页显示错误原文（不静默重置）。
-- **可查看**：设置页「快捷键」分区按分组列出全部键位，覆盖项标「已覆盖」；
-  标签按平台生成（Windows/Linux `Ctrl+*`，macOS `⌘`）。
+
+- **语法**（对齐 Zed 核心子集）：
+  - **chord**：空格分隔的多键序列（`ctrl-k ctrl-m`）；修饰键 `ctrl-` / `alt-` /
+    `shift-` / `secondary-` / `cmd-`；`secondary` 在 macOS 是 `⌘`、其它平台是 `Ctrl`。
+    也兼容旧式 `+` 分隔（`ctrl+shift+k`）。
+  - **context**：`Global`（省略即此）/ `Sessions` / `Settings` / `Overlay`，
+    支持 `!`、`&&`、`||`、括号（如 `Sessions && !Overlay`）。
+  - **平台块**：`"linux"` / `"macos"` / `"windows"` 嵌套 bindings，按当前平台展开。
+  - **禁用**：`null`（与普通绑定同优先级，可压过默认）。
+  - **优先级**：同 context 下后定义者优先；context 更具体者优先；用户规则在默认规则之后。
+  - **前缀冲突**：等待 1 秒（与 Zed 一致），状态带显示 `Ctrl+K …`。
+- **动作 id**：`settings.open`、`settings.multi_node`、`settings.close`、`agent.select`、
+  `session.new`、`session.stop`、`session.approve`、`session.reject`、`session.select_digit`、
+  `inspector.toggle`、`completion.tab`（设置页按 group 列出）。
+- **设置页**：列出每个动作的生效 chord / context / 来源（默认、用户）、`已禁用` 标记；
+  「打开 keymap.json」按钮；坏 JSON、未知 action、未知 context、真冲突（两条用户 action
+  抢同一 chord）都有红色提示。
+- **诚实边界**（相对 Zed，不支持的如实标注）：context 树（`>`）与属性（`os == ...`）、
+  `fn-`、`use_key_equivalents`、`SendKeystrokes`、动作参数、可配置 chord 超时。
+- **迁移**：旧 `shortcuts.toml` 不再读取；等价写法见上方 JSON 示例。
 
 ## 5. 视觉语言
 
