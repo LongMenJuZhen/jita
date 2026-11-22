@@ -98,8 +98,11 @@ fn generate(use_model: bool, prompt: &str, fallback: &str) -> Result<Generated> 
             })
         }
     };
-    let model_name = cfg.model.clone();
-    match model_complete(&cfg, prompt) {
+    let model_name = cfg
+        .small_model_name()
+        .unwrap_or(cfg.model.as_str())
+        .to_owned();
+    match model_complete(&cfg, &model_name, prompt) {
         Ok(text) => Ok(Generated {
             text,
             source: "model",
@@ -115,10 +118,14 @@ fn generate(use_model: bool, prompt: &str, fallback: &str) -> Result<Generated> 
     }
 }
 
-fn model_complete(cfg: &jita_session::provider::ProviderConfig, prompt: &str) -> Result<String> {
+fn model_complete(
+    cfg: &jita_session::provider::ProviderConfig,
+    model: &str,
+    prompt: &str,
+) -> Result<String> {
     let url = format!("{}/v1/chat/completions", cfg.base_url.trim_end_matches('/'));
     let body = json!({
-        "model": cfg.model,
+        "model": model,
         "stream": false,
         "messages": [
             {"role": "system", "content": "Reply with only the requested output. No preamble, no markdown."},

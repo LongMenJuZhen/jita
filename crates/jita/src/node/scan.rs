@@ -3,10 +3,20 @@
 
 use anyhow::Result;
 use jita_core::session_log;
+use jita_protocol::{RecordKind, TaskMetrics};
+use serde::Serialize;
 use std::path::Path;
 
 use super::LOCAL_NODE;
 use crate::link::SessionSummary;
+
+/// `jita status` 的会话投影：摘要 + 最后一回合指标。
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionStatus {
+    #[serde(flatten)]
+    pub summary: SessionSummary,
+    pub metrics: TaskMetrics,
+}
 
 pub fn scan_sessions(dir: &Path) -> Result<Vec<SessionSummary>> {
     let mut out = Vec::new();
@@ -60,5 +70,46 @@ pub fn scan_sessions(dir: &Path) -> Result<Vec<SessionSummary>> {
     }
     // 稳定顺序：按会话名排序，方便 status 输出与测试断言
     out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    Ok(out)
+}
+
+/// 状态输出专用：复用会话扫描，再读最后一条带指标快照的记录。
+pub fn scan_session_statuses(dir: &Path) -> Result<Vec<SessionStatus>> {
+    let sessions = scan_sessions(dir)?;
+    let mut out = Vec::with_capacity(sessions.len());
+    for summary in sessions {
+        let path = jita_core::log_path(dir, &summary.session_id);
+        let metrics = if path.exists() {
+            let rp = session_log::replay(&path)?;
+            rp.records
+                .iter()
+                .rev()
+                .find_map(|r| r.metrics)
+                // 旧日志没有指标字段：至少用已有记录推导总耗时/工具次数。
+                .unwrap_or_else(|| {
+                    let first_user = rp
+                        .records
+                        .iter()
+                        .find(|r| r.kind == RecordKind::UserMessage)
+                        .map(|r| r.ts_unix_ms);
+                    let ended = rp.records.last().map(|r| r.ts_unix_ms);
+                    TaskMetrics {
+                        tool_calls: rp
+                            .records
+                            .iter()
+                            .filter(|r| r.kind == RecordKind::ToolResult)
+                            .count() as u64,
+                        task_duration_ms: first_user
+                            .zip(ended)
+                            .map(|(a, b)| b.saturating_sub(a))
+                            .unwrap_or(0),
+                        ..Default::default()
+                    }
+                })
+        } else {
+            TaskMetrics::default()
+        };
+        out.push(SessionStatus { summary, metrics });
+    }
     Ok(out)
 }

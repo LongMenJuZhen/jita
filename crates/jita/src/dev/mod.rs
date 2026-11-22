@@ -77,6 +77,7 @@ pub fn run(cmd: DevCommand) -> Result<()> {
                     "final_seq": report.final_seq,
                     "messages": report.messages,
                     "tool_calls": report.tool_calls,
+                    "metrics": report.metrics,
                     "hook_events": report.hook_events,
                 })
             );

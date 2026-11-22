@@ -16,7 +16,7 @@ fn main() -> Result<()> {
         }
         Some(Command::Status { dir }) => {
             let dir = dir.unwrap_or_else(jita::node::default_sessions_dir);
-            let sessions = jita::node::scan::scan_sessions(&dir)?;
+            let sessions = jita::node::scan::scan_session_statuses(&dir)?;
             println!(
                 "{}",
                 serde_json::json!({

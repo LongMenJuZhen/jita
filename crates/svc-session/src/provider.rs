@@ -16,16 +16,19 @@ use goose_agent::operation::{
 use goose_provider_types::{
     base::Provider,
     conversation::{Conversation, message::Message},
+    errors::ProviderError,
     model::ModelConfig,
 };
 use jita_agent::hooks::{HookBus, HookEvent};
 use jita_agent::session::{CompactionSettings, compact_view};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
+use std::time::{Duration, Instant};
 
 pub struct ProviderConfig {
     pub base_url: String,
@@ -40,10 +43,18 @@ pub struct ProviderConfig {
     pub top_p: Option<f32>,
     pub request_headers: BTreeMap<String, String>,
     pub request_body: BTreeMap<String, Value>,
+    /// 主端点不可用时的降级端点；`None` 表示没有可用的本地兜底。
+    pub fallback_base_url: Option<String>,
+    pub fallback_api_key: String,
+    pub fallback_model: String,
+    /// 起标题 / 摘要 / 压缩优先使用的小模型（同一主端点）。
+    pub small_model: Option<String>,
 }
 
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 const DEFAULT_SYSTEM: &str = "你是 Jita 的脚本生成器。用 write_file 工具把结果写入工作区。";
+const DEFAULT_FALLBACK_BASE_URL: &str = "http://127.0.0.1:11434";
+const DEFAULT_FALLBACK_MODEL: &str = "qwen3.5:0.8b";
 
 impl ProviderConfig {
     /// 配置来源优先级（文档 06 / 09）：
@@ -62,6 +73,14 @@ impl ProviderConfig {
                     top_p: None,
                     request_headers: BTreeMap::new(),
                     request_body: BTreeMap::new(),
+                    fallback_base_url: env_optional("JITA_PROVIDER_FALLBACK_BASE_URL")
+                        .or_else(default_local_fallback),
+                    fallback_api_key: std::env::var("JITA_PROVIDER_FALLBACK_API_KEY")
+                        .unwrap_or_default(),
+                    fallback_model: env_optional("JITA_PROVIDER_FALLBACK_MODEL")
+                        .or_else(|| env_optional("JITA_PROVIDER_SMALL_MODEL"))
+                        .unwrap_or_else(|| DEFAULT_FALLBACK_MODEL.to_owned()),
+                    small_model: env_optional("JITA_PROVIDER_SMALL_MODEL"),
                 }));
             }
         }
@@ -78,18 +97,53 @@ impl ProviderConfig {
         if !s.enabled || s.base_url.trim().is_empty() {
             return Ok(None);
         }
+        let fallback_base_url = fallback_from_settings(&s);
         Ok(Some(Self {
             base_url: s.base_url.trim().trim_end_matches('/').to_owned(),
             api_key: s.api_key,
-            model: non_empty_or(s.model, DEFAULT_MODEL),
+            model: non_empty_or(s.model.clone(), DEFAULT_MODEL),
             system_explicit: !s.system_prompt.trim().is_empty(),
             system_prompt: non_empty_or(s.system_prompt, DEFAULT_SYSTEM),
             temperature: None,
             top_p: None,
             request_headers: BTreeMap::new(),
             request_body: BTreeMap::new(),
+            fallback_base_url,
+            fallback_api_key: s.fallback_api_key,
+            fallback_model: non_empty_or(
+                if s.fallback_model.trim().is_empty() {
+                    s.small_model.clone()
+                } else {
+                    s.fallback_model.clone()
+                },
+                DEFAULT_FALLBACK_MODEL,
+            ),
+            small_model: (!s.small_model.trim().is_empty()).then_some(s.small_model.clone()),
         }))
     }
+}
+
+fn env_optional(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn default_local_fallback() -> Option<String> {
+    let addr: SocketAddr = "127.0.0.1:11434".parse().ok()?;
+    TcpStream::connect_timeout(&addr, Duration::from_millis(80))
+        .ok()
+        .map(|_| DEFAULT_FALLBACK_BASE_URL.to_owned())
+}
+
+fn fallback_from_settings(s: &jita_protocol::ProviderSettings) -> Option<String> {
+    let configured = s.fallback_base_url.trim();
+    if !configured.is_empty() {
+        return Some(configured.trim_end_matches('/').to_owned());
+    }
+    // 用户没有显式配置时不凭空连外部端点；只有本机 Ollama 真的可达才启用。
+    default_local_fallback()
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -104,6 +158,13 @@ fn non_empty_or(v: String, default: &str) -> String {
         default.to_owned()
     } else {
         v
+    }
+}
+
+impl ProviderConfig {
+    /// 杂活优先使用的模型名；未配置时保持原来的主模型行为。
+    pub fn small_model_name(&self) -> Option<&str> {
+        self.small_model.as_deref()
     }
 }
 
@@ -129,7 +190,10 @@ pub fn kickoff_prompt() -> String {
 /// 构造 goose-providers 的 OpenAI-compatible Provider。
 /// `supports_streaming(false)` 让它走普通 JSON 响应（非 SSE），
 /// 便于本地 mock 端点与不强制流式的兼容厂商。
-pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
+pub fn build_provider(
+    cfg: &ProviderConfig,
+    requests: Arc<AtomicU64>,
+) -> Result<Arc<dyn Provider>> {
     use goose_providers::api_client::{ApiClient, AuthMethod};
     use goose_providers::openai::OpenAiProviderBuilder;
 
@@ -149,6 +213,12 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
         // 本地 mock 端点走明文 loopback；生产 https 保持默认策略。
         client = client.with_loopback_http_only()?;
     }
+    // 每次真正发 HTTP 请求时累加（含 goose 内部重试），指标因此能和
+    // mock 端点实际收到的请求数一一对齐。
+    client = client.with_request_builder(Arc::new(move |request| {
+        requests.fetch_add(1, Ordering::Relaxed);
+        Ok(request)
+    }));
     let provider = OpenAiProviderBuilder::new(client)
         .supports_streaming(false)
         .build();
@@ -158,7 +228,11 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
 /// 用真实 Provider 驱动的推理 step（替换 ScriptedInference）。
 pub struct ProviderInference {
     pub provider: Arc<dyn Provider>,
+    pub fallback_provider: Option<Arc<dyn Provider>>,
+    pub base_url: String,
+    pub fallback_base_url: Option<String>,
     pub model: ModelConfig,
+    pub fallback_model: Option<ModelConfig>,
     pub system_prompt: String,
     /// 最多推理多少次（防小模型不调用工具时空转死循环）。
     pub steps: usize,
@@ -167,8 +241,18 @@ pub struct ProviderInference {
     /// 文档 15 阶段 I：在发给模型的请求边界做自动压缩（opt-in，默认关闭）。
     /// 只影响本次请求的 messages，不动会话日志/状态机（日志仍是唯一真相）。
     pub compaction: CompactionSettings,
+    /// 本回合共享的指标；`run_gdk` 注入后 GdkReport 能拿到真实请求耗时。
+    pub metrics: Arc<crate::gdk::TurnMetrics>,
+    /// 主 / 降级端点实际发出的 HTTP 请求数（含内部重试）。
+    primary_requests: Arc<AtomicU64>,
+    fallback_requests: Arc<AtomicU64>,
+    /// 降级结构化日志回调。参数只含原因与端点，不含 API key。
+    pub fallback_log: Option<Arc<FallbackLogger>>,
     calls: AtomicUsize,
+    fallback_active: AtomicBool,
 }
+
+pub type FallbackLogger = dyn Fn(Value) -> Result<()> + Send + Sync;
 
 /// 文档 15 阶段 I：把「发给模型的 messages」在请求边界折叠成
 /// 一条压缩摘要 + 尾部 `keep` 条原文。日志与状态机语义完全不变，
@@ -219,6 +303,28 @@ pub fn model_config(cfg: &ProviderConfig) -> ModelConfig {
     model
 }
 
+/// 哪些主端点错误值得切到本地兜底：断连 / 超时 / 5xx / 429 / 402。
+/// 参数错误、鉴权失败等不降级，避免把配置问题伪装成可用。
+fn fallback_reason(error: &ProviderError) -> Option<(&'static str, String)> {
+    match error {
+        ProviderError::NetworkError(detail) => {
+            let lower = detail.to_ascii_lowercase();
+            let reason = if lower.contains("timed out") || lower.contains("timeout") {
+                "timeout"
+            } else {
+                "network"
+            };
+            Some((reason, detail.clone()))
+        }
+        ProviderError::ServerError(detail) => Some(("server_error", detail.clone())),
+        ProviderError::RateLimitExceeded { details, .. } => Some(("rate_limit", details.clone())),
+        ProviderError::CreditsExhausted { details, .. } => {
+            Some(("credits_exhausted", details.clone()))
+        }
+        _ => None,
+    }
+}
+
 impl ProviderInference {
     pub fn new(cfg: &ProviderConfig, steps: usize) -> Result<Self> {
         Self::with_hooks(cfg, steps, None)
@@ -230,15 +336,65 @@ impl ProviderInference {
         steps: usize,
         hooks: Option<Arc<HookBus>>,
     ) -> Result<Self> {
+        let primary_requests = Arc::new(AtomicU64::new(0));
+        let fallback_requests = Arc::new(AtomicU64::new(0));
+        let fallback_provider = match &cfg.fallback_base_url {
+            Some(base_url) => {
+                let fallback = ProviderConfig {
+                    base_url: base_url.clone(),
+                    api_key: cfg.fallback_api_key.clone(),
+                    model: cfg.fallback_model.clone(),
+                    system_prompt: cfg.system_prompt.clone(),
+                    system_explicit: cfg.system_explicit,
+                    temperature: cfg.temperature,
+                    top_p: cfg.top_p,
+                    request_headers: cfg.request_headers.clone(),
+                    request_body: cfg.request_body.clone(),
+                    fallback_base_url: None,
+                    fallback_api_key: String::new(),
+                    fallback_model: cfg.fallback_model.clone(),
+                    small_model: cfg.small_model.clone(),
+                };
+                build_provider(&fallback, fallback_requests.clone()).ok()
+            }
+            None => None,
+        };
+        let fallback_model = fallback_provider
+            .as_ref()
+            .map(|_| ModelConfig::new(cfg.fallback_model.clone()));
         Ok(Self {
-            provider: build_provider(cfg)?,
+            provider: build_provider(cfg, primary_requests.clone())?,
+            fallback_provider,
+            base_url: cfg.base_url.clone(),
+            fallback_base_url: cfg.fallback_base_url.clone(),
             model: model_config(cfg),
+            fallback_model,
             system_prompt: cfg.system_prompt.clone(),
             steps,
             hooks,
             compaction: CompactionSettings::default(),
+            metrics: Arc::new(crate::gdk::TurnMetrics::default()),
+            primary_requests,
+            fallback_requests,
+            fallback_log: None,
             calls: AtomicUsize::new(0),
+            fallback_active: AtomicBool::new(false),
         })
+    }
+
+    fn provider_endpoint(&self) -> &str {
+        &self.base_url
+    }
+
+    fn fallback_endpoint(&self) -> &str {
+        self.fallback_base_url.as_deref().unwrap_or("")
+    }
+
+    /// 把两个端点真实发出的 HTTP 请求数同步进本回合指标。
+    fn sync_model_round_trips(&self) {
+        let total = self.primary_requests.load(Ordering::Relaxed)
+            + self.fallback_requests.load(Ordering::Relaxed);
+        self.metrics.set_model_round_trips(total);
     }
 }
 
@@ -265,11 +421,7 @@ impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
         self.calls.fetch_add(1, Ordering::SeqCst);
         // 文档 15 阶段 I：域化 hooks（model/aisdk 域）。DefaultHook 对这两个
         // 事件不产生反馈，因此默认不改变会话日志；自定义 hook 可在 event_log 观察。
-        if let Some(hooks) = &self.hooks {
-            hooks.fire(&HookEvent::ModelRequest {
-                model: self.model.model_name.clone(),
-            });
-        }
+        let using_fallback = self.fallback_active.load(Ordering::SeqCst);
         let messages: Vec<Message> = conversation
             .messages()
             .iter()
@@ -294,20 +446,90 @@ impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
         if let (Some(hooks), Some(chars)) = (&self.hooks, compacted_chars) {
             hooks.fire(&HookEvent::Compacted { chars });
         }
-        let (message, _usage) = self
-            .provider
+        let (active_provider, active_model) = if using_fallback {
+            (
+                self.fallback_provider
+                    .as_ref()
+                    .context("降级端点未初始化")?,
+                self.fallback_model.as_ref().context("降级模型未初始化")?,
+            )
+        } else {
+            (&self.provider, &self.model)
+        };
+        if let Some(hooks) = &self.hooks {
+            hooks.fire(&HookEvent::ModelRequest {
+                model: active_model.model_name.clone(),
+            });
+        }
+        let started = Instant::now();
+        let result = active_provider
             .complete(
-                &self.model,
+                active_model,
                 &self.system_prompt,
                 &request_messages,
                 &input.tools,
             )
-            .await
-            .map_err(|e| anyhow::anyhow!("LLM provider 调用失败: {e}"))?;
+            .await;
+        self.metrics.record_model_duration(started.elapsed());
+        self.sync_model_round_trips();
+        let (message, _usage, response_model) = match result {
+            Ok(ok) => (ok.0, ok.1, active_model.model_name.clone()),
+            Err(error) if !using_fallback => {
+                let Some((fallback_provider, fallback_model)) = self
+                    .fallback_provider
+                    .as_ref()
+                    .zip(self.fallback_model.as_ref())
+                else {
+                    return Err(anyhow::anyhow!("LLM provider 调用失败: {error}"));
+                };
+                let Some((reason, detail)) = fallback_reason(&error) else {
+                    return Err(anyhow::anyhow!("LLM provider 调用失败: {error}"));
+                };
+                self.fallback_active.store(true, Ordering::SeqCst);
+                let payload = json!({
+                    "provider_fallback": {
+                        "reason": reason,
+                        "detail": detail,
+                        "from": self.model.model_name,
+                        "to": fallback_model.model_name,
+                        "from_base_url": self.provider_endpoint(),
+                        "to_base_url": self.fallback_endpoint(),
+                    }
+                });
+                if let Some(log) = &self.fallback_log {
+                    log(payload).context("写降级记录")?;
+                }
+                if let Some(hooks) = &self.hooks {
+                    hooks.fire(&HookEvent::ModelRequest {
+                        model: fallback_model.model_name.clone(),
+                    });
+                }
+                let started = Instant::now();
+                let fallback = fallback_provider
+                    .complete(
+                        fallback_model,
+                        &self.system_prompt,
+                        &request_messages,
+                        &input.tools,
+                    )
+                    .await;
+                self.metrics.record_model_duration(started.elapsed());
+                self.sync_model_round_trips();
+                match fallback {
+                    Ok(ok) => (ok.0, ok.1, fallback_model.model_name.clone()),
+                    Err(fallback_error) => {
+                        return Err(anyhow::anyhow!(
+                            "主模型不可用且降级模型失败：主={error}；降级={fallback_error}"
+                        ));
+                    }
+                }
+            }
+            Err(error) => return Err(anyhow::anyhow!("LLM provider 调用失败: {error}")),
+        };
         if let Some(hooks) = &self.hooks {
             let chars = serde_json::to_string(&message).map(|s| s.len()).unwrap_or(0);
             hooks.fire(&HookEvent::ModelResponse {
-                model: self.model.model_name.clone(),
+                model: response_model,
                 chars,
             });
         }
@@ -338,6 +560,10 @@ mod tests {
             top_p: Some(0.9),
             request_headers: headers,
             request_body: body,
+            fallback_base_url: None,
+            fallback_api_key: String::new(),
+            fallback_model: DEFAULT_FALLBACK_MODEL.into(),
+            small_model: None,
         };
         let m = model_config(&cfg);
         assert_eq!(m.model_name, "qwen3.5:0.8b");

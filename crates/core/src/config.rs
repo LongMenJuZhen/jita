@@ -130,6 +130,15 @@ pub fn validate(settings: &ProviderSettings) -> Result<()> {
     if settings.model.trim().is_empty() {
         bail!("模型名不能为空");
     }
+    let fallback = settings.fallback_base_url.trim();
+    if !fallback.is_empty() {
+        if !(fallback.starts_with("http://") || fallback.starts_with("https://")) {
+            bail!("Fallback Base URL 必须以 http:// 或 https:// 开头");
+        }
+        if fallback.contains(char::is_whitespace) {
+            bail!("Fallback Base URL 不能包含空白");
+        }
+    }
     Ok(())
 }
 
@@ -320,6 +329,10 @@ mod tests {
             model: "gpt-4o-mini".into(),
             system_prompt: "system".into(),
             kickoff_prompt: "do it".into(),
+            fallback_base_url: "http://127.0.0.1:11434".into(),
+            fallback_api_key: String::new(),
+            fallback_model: "qwen3.5:0.8b".into(),
+            small_model: "qwen3.5:0.8b".into(),
         };
         save(&path, &settings).unwrap();
 
@@ -353,6 +366,9 @@ mod tests {
         assert!(validate(&s).is_err(), "模型名为空应被拒");
         s.model = "qwen3.5:0.8b".into();
         assert!(validate(&s).is_ok());
+        s.fallback_base_url = "not-a-url".into();
+        assert!(validate(&s).is_err(), "fallback URL 也必须校验");
+        s.fallback_base_url.clear();
         // 关闭状态不校验
         s.enabled = false;
         s.base_url.clear();

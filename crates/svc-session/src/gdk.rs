@@ -26,12 +26,15 @@ use goose_provider_types::conversation::{
     Conversation,
     message::{Message, MessageContent},
 };
-use jita_protocol::{RecordKind, SideEffectClass};
+use jita_protocol::{Record, RecordKind, SideEffectClass, TaskMetrics};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Role, Tool};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -67,6 +70,50 @@ pub struct MessageCache {
     messages: Vec<Message>,
 }
 
+/// 单回合指标累加器；provider 与工具执行共同写入，最后快照进会话日志。
+#[derive(Debug, Default)]
+pub struct TurnMetrics {
+    model_round_trips: AtomicU64,
+    model_duration_us: AtomicU64,
+    tool_calls: AtomicU64,
+    tool_duration_us: AtomicU64,
+}
+
+impl TurnMetrics {
+    /// 用端点实际发出的 HTTP 请求数覆盖（goose 内部重试也计入）。
+    pub fn set_model_round_trips(&self, n: u64) {
+        self.model_round_trips.store(n, Ordering::Relaxed);
+    }
+
+    pub fn record_model_duration(&self, elapsed: Duration) {
+        self.model_duration_us
+            .fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    pub fn record_tool(&self, elapsed: Duration) {
+        self.tool_calls.fetch_add(1, Ordering::Relaxed);
+        self.tool_duration_us
+            .fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    /// 从首条用户消息算到当前时刻；旧日志没有快照时 status 也能得到总耗时。
+    pub fn snapshot(&self, records: &[Record]) -> TaskMetrics {
+        let now = session_log::now_ms();
+        let started = records
+            .iter()
+            .find(|r| r.kind == RecordKind::UserMessage)
+            .map(|r| r.ts_unix_ms)
+            .unwrap_or(now);
+        TaskMetrics {
+            model_round_trips: self.model_round_trips.load(Ordering::Relaxed),
+            model_duration_ms: self.model_duration_us.load(Ordering::Relaxed) / 1_000,
+            tool_calls: self.tool_calls.load(Ordering::Relaxed),
+            tool_duration_ms: self.tool_duration_us.load(Ordering::Relaxed) / 1_000,
+            task_duration_ms: now.saturating_sub(started),
+        }
+    }
+}
+
 /// `SessionLoader` + `EffectHandler` 的运行时，持有唯一的 `SessionLog` 写者。
 pub struct HarnessRuntime {
     pub log: Mutex<SessionLog>,
@@ -81,6 +128,8 @@ pub struct HarnessRuntime {
     pub browser: Option<BrowserManager>,
     /// 文档 15：agent 定义、权限、工具、skills 的运行时
     pub agent: Arc<AgentRuntime>,
+    /// 本回合指标（模型调用由 ProviderInference 写，工具由下面 call 写）。
+    pub metrics: Arc<TurnMetrics>,
 }
 
 #[async_trait]
@@ -128,7 +177,10 @@ impl EffectHandler<HarnessSession, ConversationEffect> for HarnessRuntime {
                         Role::User => RecordKind::UserMessage,
                         Role::Assistant => RecordKind::AssistantMessage,
                     };
-                    log.append(kind, serde_json::to_value(message)?, |_| {})?;
+                    let metrics = self.metrics.snapshot(log.records());
+                    log.append(kind, serde_json::to_value(message)?, |r| {
+                        r.metrics = Some(metrics);
+                    })?;
                     // 文档 15 阶段 I：域化 hooks（message 域）
                     self.agent.fire_hook(&HookEvent::MessageUpdated {
                         role: match message.role {
@@ -219,6 +271,7 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
         if let Some(result) = done {
             return Ok(CallToolResult::structured(result));
         }
+        let tool_started = Instant::now();
 
         let mut args: Value = serde_json::to_value(call.arguments.unwrap_or_default())
             .map_err(|e| ErrorData::invalid_params(format!("args: {e}"), None))?;
@@ -469,10 +522,13 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
 
         {
             let mut log = self.runtime.log.lock().unwrap();
+            self.runtime.metrics.record_tool(tool_started.elapsed());
+            let metrics = self.runtime.metrics.snapshot(log.records());
             log.append(RecordKind::ToolResult, json!({ "result": out }), |r| {
                 r.intent_key = Some(request_id.to_owned());
                 r.workspace = workspace_hash;
                 r.browser = browser_hash;
+                r.metrics = Some(metrics);
             })
             .map_err(|e| ErrorData::internal_error(format!("result: {e}"), None))?;
         }
@@ -581,6 +637,8 @@ pub struct GdkReport {
     pub final_seq: u64,
     pub messages: usize,
     pub tool_calls: usize,
+    /// 本回合模型 / 工具 / 任务总耗时指标。
+    pub metrics: TaskMetrics,
     /// 文档 15 阶段 O：本次会话 HookBus 触发的事件日志（运行时触发的可见证据）
     pub hook_events: Vec<String>,
 }
@@ -630,6 +688,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     }
 
     let agent_runtime = Arc::new(AgentRuntime::new(&cfg.workspace, None));
+    let turn_metrics = Arc::new(TurnMetrics::default());
     let runtime = Arc::new(HarnessRuntime {
         log: Mutex::new(log),
         cache: Mutex::new(MessageCache::default()),
@@ -639,6 +698,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         container,
         browser,
         agent: agent_runtime.clone(),
+        metrics: turn_metrics.clone(),
     });
 
     // GDK 的 messages_since_kickoff 需要一个用户消息作为回合起点。
@@ -650,10 +710,14 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
         .any(|r| r.kind == RecordKind::UserMessage)
     {
         let kickoff = Message::user().with_text(crate::provider::kickoff_prompt());
-        runtime.log.lock().unwrap().append(
+        let mut log = runtime.log.lock().unwrap();
+        let metrics = runtime.metrics.snapshot(log.records());
+        log.append(
             RecordKind::UserMessage,
             serde_json::to_value(&kickoff)?,
-            |_| {},
+            |r| {
+                r.metrics = Some(metrics);
+            },
         )?;
     }
 
@@ -694,6 +758,16 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
             Some(agent_runtime.hooks.clone()),
         )?;
         pi.compaction = agent_runtime.compaction.clone();
+        pi.metrics = runtime.metrics.clone();
+        let fallback_runtime = runtime.clone();
+        pi.fallback_log = Some(Arc::new(move |payload| {
+            let mut log = fallback_runtime.log.lock().unwrap();
+            let metrics = fallback_runtime.metrics.snapshot(log.records());
+            log.append(RecordKind::ClientInstruction, payload, |r| {
+                r.metrics = Some(metrics);
+            })?;
+            Ok(())
+        }));
         Arc::new(pi)
     } else {
         Arc::new(ScriptedInference {
@@ -731,6 +805,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     }
 
     let rp = session_log::replay(&runtime.log_path)?;
+    let metrics = runtime.metrics.snapshot(&rp.records);
     Ok(GdkReport {
         recovered_records,
         final_seq: rp.next_seq,
@@ -744,6 +819,7 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
             .iter()
             .filter(|r| r.kind == RecordKind::ToolResult)
             .count(),
+        metrics,
         hook_events: agent_runtime.hooks.event_log(),
     })
 }

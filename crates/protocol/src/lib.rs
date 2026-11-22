@@ -63,6 +63,13 @@ pub struct ProviderSettings {
     pub system_prompt: String,
     /// GDK 回合起点的用户消息（对应 `JITA_PROVIDER_PROMPT`）。
     pub kickoff_prompt: String,
+    /// 主端点不可用时的降级端点。留空时仅在探测到本机 Ollama 可达后启用默认端点。
+    pub fallback_base_url: String,
+    pub fallback_api_key: String,
+    /// 降级模型；留空时使用 `small_model`，再回退到本机 Ollama 默认小模型。
+    pub fallback_model: String,
+    /// 起标题、摘要、压缩等杂活优先使用的模型（同一主端点）。
+    pub small_model: String,
 }
 
 impl Default for ProviderSettings {
@@ -74,6 +81,10 @@ impl Default for ProviderSettings {
             model: String::new(),
             system_prompt: String::new(),
             kickoff_prompt: String::new(),
+            fallback_base_url: String::new(),
+            fallback_api_key: String::new(),
+            fallback_model: String::new(),
+            small_model: String::new(),
         }
     }
 }
@@ -107,6 +118,25 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 pub type Seq = u64;
 pub type Epoch = u64;
+
+/// 一个回合的可衡量指标（文档 00「速度」）。
+///
+/// 通过 `Record::metrics` 以 `#[serde(default)]` 挂在已有日志记录上：旧日志
+/// 没有这个字段也能正常解析，新增字段又不改变记录条数与 seq。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskMetrics {
+    /// 模型往返次数：发往模型端点的 HTTP 请求次数（含失败响应与 goose
+    /// 内部重试）。端点可达时与它实际收到的请求数一致。
+    pub model_round_trips: u64,
+    /// 所有模型请求（含失败与降级）的累计耗时。
+    pub model_duration_ms: u64,
+    /// 成功提交结果记录的工具调用次数。
+    pub tool_calls: u64,
+    /// 工具执行累计耗时。
+    pub tool_duration_ms: u64,
+    /// 从首条用户消息到本快照的耗时。
+    pub task_duration_ms: u64,
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +187,9 @@ pub struct Record {
     /// 仅 ToolIntent 携带，决定恢复时怎么重做
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_effect: Option<SideEffectClass>,
+    /// 回合指标快照；旧日志缺省为 None。最后一条带快照的消息/结果即当前指标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<TaskMetrics>,
 }
 
 impl Record {
@@ -179,6 +212,7 @@ impl Record {
             browser: None,
             intent_key: None,
             side_effect: None,
+            metrics: None,
         }
     }
 }
