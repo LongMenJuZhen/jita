@@ -58,14 +58,13 @@ fn m0_stuck_tool_returns_structured_timeout() -> Result<()> {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&dir)?;
     std::fs::create_dir_all(&workspace)?;
-    // 第一步真实卡住：shell 自己 1s 截止，gdk 外层 600ms 截止。
+    // 第一步真实卡住：shell 不带自己的 timeout，只有外层 JITA_TOOL_TIMEOUT_MS。
+    // 这是界面里的真实情形；外层截止必须传到 shell，否则 sleep 会成为孤儿进程。
     // 单测进程内串行修改环境变量；用 unsafe 块明确这是测试内的全局状态。
     unsafe {
         std::env::set_var("JITA_SCRIPTED_TOOL", "shell");
-        std::env::set_var(
-            "JITA_SCRIPTED_ARGS",
-            r#"{"command":"sleep 3600","timeout":1,"timeout_ms":600}"#,
-        );
+        std::env::set_var("JITA_SCRIPTED_ARGS", r#"{"command":"sleep 3617"}"#);
+        std::env::set_var("JITA_TOOL_TIMEOUT_MS", "600");
     }
 
     let started = Instant::now();
@@ -77,7 +76,9 @@ fn m0_stuck_tool_returns_structured_timeout() -> Result<()> {
     unsafe {
         std::env::remove_var("JITA_SCRIPTED_TOOL");
         std::env::remove_var("JITA_SCRIPTED_ARGS");
+        std::env::remove_var("JITA_TOOL_TIMEOUT_MS");
     }
+    assert_no_process("sleep 3617");
     let elapsed = started.elapsed();
     let report = report.context("卡死工具不应让会话失败")?;
     runtime.shutdown_timeout(Duration::from_secs(2));
@@ -97,15 +98,22 @@ fn m0_stuck_tool_returns_structured_timeout() -> Result<()> {
     let records = log["records"].as_array().unwrap();
     let intent = records
         .iter()
-        .find(|r| r["intent_key"] == "call-0" && r["kind"] == serde_json::json!(RecordKind::ToolIntent))
+        .find(|r| {
+            r["intent_key"] == "call-0" && r["kind"] == serde_json::json!(RecordKind::ToolIntent)
+        })
         .context("call-0 缺少意图记录")?;
     assert_eq!(intent["payload"]["tool"], "shell");
     let result = records
         .iter()
-        .find(|r| r["intent_key"] == "call-0" && r["kind"] == serde_json::json!(RecordKind::ToolResult))
+        .find(|r| {
+            r["intent_key"] == "call-0" && r["kind"] == serde_json::json!(RecordKind::ToolResult)
+        })
         .context("call-0 缺少完成记录（超时也必须先写完成记录）")?;
     let error = &result["payload"]["result"]["error"];
-    assert_eq!(error["kind"], "timeout", "完成记录缺少结构化 timeout：{result}");
+    assert_eq!(
+        error["kind"], "timeout",
+        "完成记录缺少结构化 timeout：{result}"
+    );
     assert_eq!(error["tool"], "shell");
     assert!(error["after_ms"].as_u64().unwrap() >= 500);
     assert!(error["hint"].as_str().unwrap().contains("工具不可用"));
@@ -123,12 +131,12 @@ fn m0_cancelled_tool_returns_structured_cancelled() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::create_dir_all(&workspace)?;
     let log_file = jita_core::log_path(&dir, "m0-deadline");
-    // shell 自己 1s 截止，用于清理残留进程；外层截止很长，保证是「取消」不是「超时」。
+    // 外层截止很长，保证是「取消」不是「超时」；取消时必须当场杀掉 shell 进程组。
     unsafe {
         std::env::set_var("JITA_SCRIPTED_TOOL", "shell");
         std::env::set_var(
             "JITA_SCRIPTED_ARGS",
-            r#"{"command":"sleep 3600","timeout":1,"timeout_ms":60000}"#,
+            r#"{"command":"sleep 3618","timeout_ms":60000}"#,
         );
     }
 
@@ -142,7 +150,7 @@ fn m0_cancelled_tool_returns_structured_cancelled() -> Result<()> {
             .build()
             .unwrap();
         let report = runtime.block_on(jita_session::gdk::run_gdk_with_cancel(&run_cfg, cancel));
-        // 卡住的阻塞线程不阻塞测试退出（1s 后 shell 自己会杀掉子进程）。
+        // 取消时 shell 进程组已被杀掉，阻塞线程随即返回。
         runtime.shutdown_timeout(Duration::from_millis(20));
         let _ = tx.send(report.map(|_| ()));
     });
@@ -154,11 +162,9 @@ fn m0_cancelled_tool_returns_structured_cancelled() -> Result<()> {
             panic!("等待工具意图落盘超时");
         }
         if let Ok(rp) = jita_core::session_log::replay(&log_file) {
-            if rp
-                .records
-                .iter()
-                .any(|r| r.kind == RecordKind::ToolIntent && r.intent_key.as_deref() == Some("call-0"))
-            {
+            if rp.records.iter().any(|r| {
+                r.kind == RecordKind::ToolIntent && r.intent_key.as_deref() == Some("call-0")
+            }) {
                 break;
             }
         }
@@ -168,6 +174,7 @@ fn m0_cancelled_tool_returns_structured_cancelled() -> Result<()> {
     let result = rx
         .recv_timeout(Duration::from_secs(5))
         .context("取消后会话没有及时结束")?;
+    assert_no_process("sleep 3618");
     unsafe {
         std::env::remove_var("JITA_SCRIPTED_TOOL");
         std::env::remove_var("JITA_SCRIPTED_ARGS");
@@ -179,7 +186,9 @@ fn m0_cancelled_tool_returns_structured_cancelled() -> Result<()> {
     let records = log["records"].as_array().unwrap();
     let result = records
         .iter()
-        .find(|r| r["intent_key"] == "call-0" && r["kind"] == serde_json::json!(RecordKind::ToolResult))
+        .find(|r| {
+            r["intent_key"] == "call-0" && r["kind"] == serde_json::json!(RecordKind::ToolResult)
+        })
         .context("call-0 缺少取消完成记录")?;
     assert_eq!(
         result["payload"]["result"]["error"]["kind"], "cancelled",
@@ -190,4 +199,32 @@ fn m0_cancelled_tool_returns_structured_cancelled() -> Result<()> {
     std::thread::sleep(Duration::from_millis(1200));
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+/// 断言没有命令行等于 `cmdline` 的残留进程（给 kill 留 1 秒收尾）。
+fn assert_no_process(cmdline: &str) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let alive = std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+            .any(|raw| {
+                let joined: Vec<String> = raw
+                    .split(|b| *b == 0)
+                    .filter(|p| !p.is_empty())
+                    .map(|p| String::from_utf8_lossy(p).into_owned())
+                    .collect();
+                joined.join(" ") == cmdline
+            });
+        if !alive {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "工具截止/取消后残留孤儿进程：{cmdline}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

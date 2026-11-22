@@ -634,7 +634,19 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
         let deadline = tool_deadline(tool_name, &args);
         let runtime = self.runtime.clone();
         let tool_name_exec = tool_name.to_owned();
-        let args_exec = args.clone();
+        let mut args_exec = args.clone();
+        // shell 在阻塞线程里自己计时并杀整个进程组。外层截止时间到了只是「不再等」，
+        // 阻塞线程拿不到取消信号；如果 shell 自己的 timeout 更长，agent-run 退出后
+        // 子进程会成为孤儿（kwin 验收里发现残留的 `sleep 3600`）。所以把外层截止
+        // 时间向下传给 shell，让两边同时到期，并给它一小段宽限去杀进程组。
+        let is_shell = matches!(tool_name, "shell" | "bash");
+        if is_shell {
+            let secs = deadline.as_millis().div_ceil(1000).max(1) as u64;
+            if let Some(obj) = args_exec.as_object_mut() {
+                obj.insert("timeout".into(), json!(secs));
+            }
+        }
+        let wait = if is_shell { deadline + Duration::from_secs(2) } else { deadline };
         let home_exec = home.clone();
         let idempotency_key_exec = idempotency_key.clone();
         let command_exec = command.clone();
@@ -659,7 +671,7 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             });
             tokio::select! {
                 biased;
-                joined = tokio::time::timeout(deadline, handle) => match joined {
+                joined = tokio::time::timeout(wait, handle) => match joined {
                     Ok(Ok(Ok(value))) => value,
                     Ok(Ok(Err(error))) => return Err(error),
                     Ok(Err(error)) => {
@@ -678,12 +690,16 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                         ),
                     ),
                 },
-                _ = emit.cancel_token().cancelled() => structured_tool_error(
-                    "cancelled",
-                    tool_name,
-                    started.elapsed().as_millis() as u64,
-                    format!("工具调用被取消：{tool_name} 已停止等待；会话按停止回合处理"),
-                ),
+                _ = emit.cancel_token().cancelled() => {
+                    // 停止回合：阻塞线程收不到取消，直接杀掉正在跑的 shell 进程组。
+                    jita_agent::tools::shell::kill_running_groups();
+                    structured_tool_error(
+                        "cancelled",
+                        tool_name,
+                        started.elapsed().as_millis() as u64,
+                        format!("工具调用被取消：{tool_name} 已停止等待；会话按停止回合处理"),
+                    )
+                }
             }
         };
 

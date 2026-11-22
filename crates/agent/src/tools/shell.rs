@@ -2,13 +2,43 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::{Tool, ToolContext, ToolResult, arg_str, object};
 
 pub struct ShellTool;
+
+/// 正在运行的 shell 进程组。调用方（GDK）停止回合时阻塞线程收不到取消信号，
+/// 需要从外面把这些进程组一起杀掉，否则 agent-run 退出后它们成为孤儿进程。
+static RUNNING_GROUPS: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+
+fn track_group(pid: u32, running: bool) {
+    let mut guard = RUNNING_GROUPS.lock().unwrap_or_else(|e| e.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    if running {
+        set.insert(pid);
+    } else {
+        set.remove(&pid);
+    }
+}
+
+/// 杀掉本进程启动、仍在运行的全部 shell 进程组（停止回合 / 进程退出前调用）。
+pub fn kill_running_groups() {
+    let pids: Vec<u32> = {
+        let mut guard = RUNNING_GROUPS.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_mut()
+            .map(|set| set.drain().collect())
+            .unwrap_or_default()
+    };
+    for pid in pids {
+        kill_group(pid);
+    }
+}
 
 impl Tool for ShellTool {
     fn name(&self) -> &'static str {
@@ -33,10 +63,7 @@ impl Tool for ShellTool {
             Some(p) => ctx.safe_path(p)?,
             None => ctx.workspace.clone(),
         };
-        let timeout = args
-            .get("timeout")
-            .and_then(Value::as_u64)
-            .unwrap_or(120);
+        let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(120);
 
         // 不再依赖系统 `timeout` 命令：Rust 侧计时，超时后杀整个进程组，
         // 这样系统没有 timeout 时也不会无限挂住（文档 00「可靠」）。
@@ -55,6 +82,7 @@ impl Tool for ShellTool {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("执行 shell 命令失败：{command}"))?;
+        track_group(child.id(), true);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let stdout_thread = stdout.map(|mut pipe| {
@@ -87,14 +115,13 @@ impl Tool for ShellTool {
             let remaining = deadline.saturating_sub(elapsed);
             std::thread::sleep(remaining.min(Duration::from_millis(20)));
         };
+        track_group(child.id(), false);
 
         let stdout = join_output(stdout_thread);
         let stderr = join_output(stderr_thread);
         if status.is_none() {
             let elapsed_ms = started.elapsed().as_millis() as u64;
-            let hint = format!(
-                "工具不可用：shell 命令在 {elapsed_ms}ms 内未结束，已终止进程组"
-            );
+            let hint = format!("工具不可用：shell 命令在 {elapsed_ms}ms 内未结束，已终止进程组");
             return Ok(ToolResult::json(
                 "shell",
                 json!({
@@ -114,7 +141,11 @@ impl Tool for ShellTool {
         let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
         let output = format!(
             "{stdout}{}{}",
-            if stderr.is_empty() { "" } else { "\n[stderr]\n" },
+            if stderr.is_empty() {
+                ""
+            } else {
+                "\n[stderr]\n"
+            },
             stderr
         );
         Ok(ToolResult::json(
@@ -136,21 +167,22 @@ fn join_output(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> String {
         .unwrap_or_default()
 }
 
-#[cfg(unix)]
 fn kill_process_tree(child: &mut Child) {
-    let pid = child.id();
+    kill_group(child.id());
+    let _ = child.kill();
+}
+
+#[cfg(unix)]
+fn kill_group(pid: u32) {
     // 进程组 id 在 process_group(0) 后等于子进程 pid；负号表示整个组。
     let _ = Command::new("kill")
         .arg("-KILL")
         .arg(format!("-{pid}"))
         .status();
-    let _ = child.kill();
 }
 
 #[cfg(not(unix))]
-fn kill_process_tree(child: &mut Child) {
-    let _ = child.kill();
-}
+fn kill_group(_pid: u32) {}
 
 #[cfg(test)]
 mod tests {
