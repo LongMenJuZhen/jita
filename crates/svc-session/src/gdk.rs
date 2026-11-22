@@ -29,7 +29,7 @@ use goose_provider_types::conversation::{
 use jita_protocol::{RecordKind, SideEffectClass};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Role, Tool};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -151,6 +151,114 @@ pub struct HarnessToolProvider {
     pub runtime: Arc<HarnessRuntime>,
 }
 
+/// 工具调用的默认截止时间（文档 00「可靠」）。
+const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `timeout_ms` 优先；shell 的 `timeout` 参数是秒，其次；再读环境变量。
+fn tool_deadline(tool: &str, args: &Value) -> Duration {
+    let from_args = args
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            matches!(tool, "shell" | "bash")
+                .then(|| args.get("timeout").and_then(Value::as_u64))
+                .flatten()
+                .map(|seconds| seconds.saturating_mul(1000))
+        });
+    let from_env = std::env::var("JITA_TOOL_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok());
+    from_args
+        .or(from_env)
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_TOOL_TIMEOUT)
+}
+
+fn structured_tool_error(kind: &str, tool: &str, after_ms: u64, hint: String) -> Value {
+    json!({
+        "error": {
+            "kind": kind,
+            "tool": tool,
+            "after_ms": after_ms,
+            "hint": hint,
+        }
+    })
+}
+
+/// 工具的实际执行体；放到阻塞线程里跑，调用方负责截止时间与取消。
+/// 分支顺序与副作用语义保持原样：外部副作用 → 容器写文件 → jita-agent 注册表。
+fn execute_tool_sync(
+    runtime: &HarnessRuntime,
+    tool_name: &str,
+    args: &Value,
+    home: &Path,
+    allow_external: bool,
+    idempotency_key: &str,
+    command: &str,
+) -> Result<Value, ErrorData> {
+    if matches!(tool_name, "external_push" | "send_message") {
+        let dir = runtime
+            .log_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let remote = jita_core::side_effect::RemoteState::for_dir(dir);
+        let op = if tool_name == "external_push" { "push" } else { "message" };
+        remote
+            .execute(op, idempotency_key)
+            .map_err(|e| ErrorData::internal_error(format!("external side effect: {e}"), None))?;
+        Ok(json!({
+            "command": command,
+            "idempotency_key": idempotency_key,
+            "external": true,
+        }))
+    } else if tool_name == "write_file" && runtime.container.is_some() {
+        // M1：容器执行保留原有语义（intent_key 等参数不变）。
+        // 阶段 K：容器 exec_write_file 不走 safe_path，这里补一道越界拦截。
+        let c = runtime.container.as_ref().unwrap();
+        let path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ErrorData::invalid_params("write_file: missing `path`", None))?;
+        if jita_agent::permission::external_directory(path, &runtime.workspace, home).is_some()
+            && !allow_external
+        {
+            return Err(ErrorData::internal_error(
+                format!("路径 {path} 越出工作区，需要 external_directory 权限"),
+                None,
+            ));
+        }
+        let content = args
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ErrorData::invalid_params("write_file: missing `content`", None))?;
+        c.exec_write_file(path, content)
+            .map_err(|e| ErrorData::internal_error(format!("container tool: {e}"), None))?;
+        Ok(json!({ "path": path, "bytes": content.len() }))
+    } else {
+        // 文档 15：统一走 jita-agent 的工具注册表（24 个工具 + 别名）
+        let session_dir = runtime
+            .log_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let ctx = runtime
+            .agent
+            .tool_context(
+                runtime.workspace.clone(),
+                &runtime.agent.agent_id,
+                session_dir,
+            )
+            .with_external(allow_external);
+        let result = runtime
+            .agent
+            .tools
+            .execute(tool_name, args, &ctx)
+            .map_err(|e| ErrorData::internal_error(format!("tool {tool_name}: {e}"), None))?;
+        Ok(result.structured)
+    }
+}
+
 #[async_trait]
 impl ToolProvider<HarnessSession> for HarnessToolProvider {
     async fn tools(&self, _session: &HarnessSession) -> Result<Vec<Tool>> {
@@ -188,7 +296,7 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
         _session: &HarnessSession,
         request_id: &str,
         call: CallToolRequestParams,
-        _emit: &Emitter,
+        emit: &Emitter,
     ) -> Result<CallToolResult, ErrorData> {
         // 幂等的两层保护（文档 02「先记下要做什么，再去做」）：
         //   - 有完成记录：直接回放结果，工具绝不重跑；
@@ -383,71 +491,65 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             .map_err(|e| ErrorData::internal_error(format!("intent: {e}"), None))?;
         }
 
-        // 外部副作用：先记意图、再执行远端操作、最后写完成记录（同一个批次语义）。
-        // 内部操作：覆盖写幂等；M1 时工具经 `podman exec` 在容器里执行。
-        let out = if matches!(tool_name, "external_push" | "send_message") {
-            let dir = self
-                .runtime
-                .log_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let remote = jita_core::side_effect::RemoteState::for_dir(dir);
-            let op = if tool_name == "external_push" { "push" } else { "message" };
-            remote.execute(op, &idempotency_key).map_err(|e| {
-                ErrorData::internal_error(format!("external side effect: {e}"), None)
-            })?;
-            json!({
-                "command": command,
-                "idempotency_key": idempotency_key,
-                "external": true,
-            })
-        } else if tool_name == "write_file" && self.runtime.container.is_some() {
-            // M1：容器执行保留原有语义（intent_key 等参数不变）。
-            // 阶段 K：容器 exec_write_file 不走 safe_path，这里补一道越界拦截。
-            let c = self.runtime.container.as_ref().unwrap();
-            let path = args
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ErrorData::invalid_params("write_file: missing `path`", None))?;
-            if jita_agent::permission::external_directory(path, &self.runtime.workspace, &home).is_some()
-                && !allow_external
-            {
-                return Err(ErrorData::internal_error(
-                    format!("路径 {path} 越出工作区，需要 external_directory 权限"),
-                    None,
-                ));
-            }
-            let content = args
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ErrorData::invalid_params("write_file: missing `content`", None))?;
-            c.exec_write_file(path, content)
-                .map_err(|e| ErrorData::internal_error(format!("container tool: {e}"), None))?;
-            json!({ "path": path, "bytes": content.len() })
+        // 文档 00「可靠」：每个工具调用都有截止时间。同步工具放到阻塞线程池，
+        // 超时/取消后不再等它返回；超时结果写成结构化完成记录，状态机继续。
+        // 工具可以用 `timeout_ms` 声明自己的截止时间（shell 的 `timeout` 秒也认），
+        // 否则用 JITA_TOOL_TIMEOUT_MS，仍没有则 120s。
+        let started = std::time::Instant::now();
+        let deadline = tool_deadline(tool_name, &args);
+        let runtime = self.runtime.clone();
+        let tool_name_exec = tool_name.to_owned();
+        let args_exec = args.clone();
+        let home_exec = home.clone();
+        let idempotency_key_exec = idempotency_key.clone();
+        let command_exec = command.clone();
+        let out = if emit.cancel_token().is_cancelled() {
+            structured_tool_error(
+                "cancelled",
+                tool_name,
+                started.elapsed().as_millis() as u64,
+                format!("工具调用被取消：{tool_name} 未执行；会话按停止回合处理"),
+            )
         } else {
-            // 文档 15：统一走 jita-agent 的工具注册表（24 个工具 + 别名）
-            let session_dir = self
-                .runtime
-                .log_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .to_path_buf();
-            let ctx = self
-                .runtime
-                .agent
-                .tool_context(
-                    self.runtime.workspace.clone(),
-                    &self.runtime.agent.agent_id,
-                    session_dir,
+            let handle = tokio::task::spawn_blocking(move || {
+                execute_tool_sync(
+                    &runtime,
+                    &tool_name_exec,
+                    &args_exec,
+                    &home_exec,
+                    allow_external,
+                    &idempotency_key_exec,
+                    &command_exec,
                 )
-                .with_external(allow_external);
-            let result = self
-                .runtime
-                .agent
-                .tools
-                .execute(tool_name, &args, &ctx)
-                .map_err(|e| ErrorData::internal_error(format!("tool {tool_name}: {e}"), None))?;
-            result.structured
+            });
+            tokio::select! {
+                biased;
+                joined = tokio::time::timeout(deadline, handle) => match joined {
+                    Ok(Ok(Ok(value))) => value,
+                    Ok(Ok(Err(error))) => return Err(error),
+                    Ok(Err(error)) => {
+                        return Err(ErrorData::internal_error(
+                            format!("tool {tool_name} 执行任务失败：{error}"),
+                            None,
+                        ));
+                    }
+                    Err(_) => structured_tool_error(
+                        "timeout",
+                        tool_name,
+                        started.elapsed().as_millis() as u64,
+                        format!(
+                            "工具不可用：{tool_name} 在 {}ms 内未返回，已停止等待；会话继续",
+                            deadline.as_millis()
+                        ),
+                    ),
+                },
+                _ = emit.cancel_token().cancelled() => structured_tool_error(
+                    "cancelled",
+                    tool_name,
+                    started.elapsed().as_millis() as u64,
+                    format!("工具调用被取消：{tool_name} 已停止等待；会话按停止回合处理"),
+                ),
+            }
         };
 
         // 文档 02：工具返回后、结果提交之前打工作区快照，hash T 与结果
@@ -527,6 +629,27 @@ pub struct ScriptedInference {
     pub step_delay_ms: u64,
 }
 
+fn scripted_call(n: usize) -> (String, Value) {
+    if n == 0 {
+        if let Ok(tool) = std::env::var("JITA_SCRIPTED_TOOL") {
+            if !tool.is_empty() {
+                let args = std::env::var("JITA_SCRIPTED_ARGS")
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_else(|| json!({}));
+                return (tool, args);
+            }
+        }
+    }
+    (
+        "write_file".to_owned(),
+        json!({
+            "path": format!("gdk-step-{n}.txt"),
+            "content": format!("gdk step {n}\n"),
+        }),
+    )
+}
+
 fn tool_request_count(conversation: &Conversation) -> usize {
     conversation
         .messages()
@@ -563,11 +686,11 @@ impl Inference<HarnessSession, ConversationEffect> for ScriptedInference {
         if self.step_delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(self.step_delay_ms)).await;
         }
-        let args = json!({
-            "path": format!("gdk-step-{n}.txt"),
-            "content": format!("gdk step {n}\n"),
-        });
-        let params = CallToolRequestParams::new("write_file")
+        // 故障注入（M0 验收）：设置 JITA_SCRIPTED_TOOL / JITA_SCRIPTED_ARGS
+        // 可让第一步调用真实工具（例如 `shell` 跑 `sleep 3600`），用于验证
+        // 卡死工具在截止时间内返回结构化错误、会话继续。默认仍是 write_file。
+        let (tool, args) = scripted_call(n);
+        let params = CallToolRequestParams::new(tool)
             .with_arguments(serde_json::from_value(args)?);
         let message =
             Message::assistant().with_tool_request(format!("call-{n}"), Ok(params));
@@ -585,8 +708,22 @@ pub struct GdkReport {
     pub hook_events: Vec<String>,
 }
 
+/// 新建取消令牌，传给 `run_gdk_with_cancel`；`cancel()` 即停止当前回合。
+pub fn new_cancel_token() -> CancellationToken {
+    CancellationToken::new()
+}
+
 /// 用 GDK 的 `StateMachine::run` 驱动 M0 循环。
 pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
+    run_gdk_with_cancel(cfg, CancellationToken::new()).await
+}
+
+/// 与 `run_gdk` 相同，但由调用方持有取消令牌；停止回合时取消令牌会让正在
+/// 执行的工具调用尽快返回结构化 `cancelled` 结果（文档 00「可靠」）。
+pub async fn run_gdk_with_cancel(
+    cfg: &M0Config,
+    cancel: CancellationToken,
+) -> Result<GdkReport> {
     std::fs::create_dir_all(&cfg.workspace)?;
     let path = log_path(&cfg.dir, &cfg.session_id);
     let epoch = crate::single_device::local_epoch(&cfg.dir, &cfg.session_id)?;
@@ -707,7 +844,6 @@ pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
     agent_runtime.fire_hook(&HookEvent::SessionCreated {
         session_id: cfg.session_id.clone(),
     });
-    let cancel = CancellationToken::new();
     let machine = StateMachine::new(steps, cancel.clone());
     let (tx, _rx) = mpsc::unbounded_channel();
     let emitter = Emitter::new(tx, cancel);
