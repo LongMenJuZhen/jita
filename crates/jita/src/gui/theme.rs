@@ -198,6 +198,20 @@ pub fn danger_button(_theme: &Theme, _status: button::Status) -> button::Style {
     }
 }
 
+/// 禁用按钮只降低文字对比度，不改布局；避免按钮消失导致工具栏跳动。
+pub fn disabled_button(_theme: &Theme, _status: button::Status) -> button::Style {
+    button::Style {
+        background: None,
+        text_color: c::TEXT_3,
+        border: iced::Border {
+            color: c::BORDER,
+            width: 1.0,
+            radius: r::CONTROL.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn composer_input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let border_color = match status {
         text_input::Status::Focused { .. } => c::ACCENT,
