@@ -23,6 +23,8 @@ pub mod coordinator_pool;
 pub const HEARTBEAT_MS: u64 = 8_000;
 /// 热备上报副本 seq 的最短间隔（只在 seq 变化时上报，不参与租约续期）。
 pub const STANDBY_REPORT_MIN_MS: u64 = 30_000;
+/// 未初始化租约的占位持有人名，不代表任何真实节点。
+pub const BOOTSTRAP_HOLDER: &str = "bootstrap";
 pub const LEASE_TTL_MS: u64 = 20_000;
 pub const DRIVER_ISOLATION_MS: u64 = 15_000;
 pub const DO_RESTART_GRACE_MS: u64 = 5_000;
@@ -99,7 +101,7 @@ impl LeaseArbiter {
     /// 首个 driver 接管未初始化的 DO（holder 还是 `bootstrap`）。
     /// 之后的续约走 `renew`；避免「没有任何节点能成为 holder」的死锁。
     pub fn claim(&mut self, node: &str, epoch: Epoch, now_ms: u64) -> Result<()> {
-        if self.state.holder_node != "bootstrap" {
+        if self.state.holder_node != BOOTSTRAP_HOLDER {
             return self.renew(node, epoch, now_ms);
         }
         if epoch > self.state.epoch {
@@ -108,6 +110,10 @@ impl LeaseArbiter {
         self.state.holder_node = node.to_owned();
         self.state.epoch = epoch;
         self.state.last_renewal_ms = now_ms;
+        // `bootstrap` 只是占位持有人，不是真实节点：接管后必须移出副本表，
+        // 否则租约过期时会被当成「热备」选中，epoch 在占位节点和真实节点间来回跳
+        // （真实 Cloudflare 冒烟发现）。
+        self.state.replica_seq.remove(BOOTSTRAP_HOLDER);
         self.state.replica_seq.insert(node.to_owned(), 0);
         Ok(())
     }
@@ -144,7 +150,9 @@ impl LeaseArbiter {
             .state
             .replica_seq
             .iter()
-            .filter(|(node, _)| node.as_str() != self.state.holder_node)
+            .filter(|(node, _)| {
+                node.as_str() != self.state.holder_node && node.as_str() != BOOTSTRAP_HOLDER
+            })
             .map(|(node, seq)| (node.clone(), *seq))
             .collect();
         let (to, from_seq) = candidates
@@ -478,6 +486,23 @@ mod tests {
         assert_eq!((h.old_epoch, h.new_epoch), (3, 4));
         assert!(a.accepts(4));
         assert!(!a.accepts(3));
+    }
+
+    #[test]
+    fn bootstrap_placeholder_is_never_a_failover_candidate() {
+        let mut a = LeaseArbiter::new("s", BOOTSTRAP_HOLDER, 0, 0);
+        a.claim("pc", 0, 0).unwrap();
+        assert!(!a.state().replica_seq.contains_key(BOOTSTRAP_HOLDER));
+        // 只有 driver 自己、没有热备：过期后不能替补给占位节点
+        let t = LEASE_TTL_MS + DO_RESTART_GRACE_MS;
+        assert!(a.handover(t).is_err());
+        assert_eq!(a.holder(), "pc");
+        assert_eq!(a.epoch(), 0);
+        // 有真实热备时才替补
+        a.report_replica("nas", 5);
+        let h = a.handover(t).unwrap();
+        assert_eq!(h.to, "nas");
+        assert_eq!(h.new_epoch, 1);
     }
 
     #[test]

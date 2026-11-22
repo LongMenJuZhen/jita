@@ -222,7 +222,9 @@ impl DurableObject for SessionDo {
                 })
             }
             Err(e) => {
-                self.save(&arb, at).await?;
+                // 没有可接管的热备时不再重设 alarm：否则空闲会话每 25 秒唤醒一次 DO，
+                // 白白消耗免费额度。下一次续约或副本上报会重新排上 alarm。
+                self.state.storage().put("lease", arb.state()).await?;
                 json!({"failover": false, "error": e.to_string()})
             }
         };
