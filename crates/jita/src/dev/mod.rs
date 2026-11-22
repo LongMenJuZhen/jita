@@ -5,11 +5,20 @@
 pub mod coordinator_sim;
 
 use anyhow::{Context, Result};
+use jita_core::config;
+use jita_core::coordinator::{CoordinatorClient, DriverLease};
 use jita_protocol::RecordKind;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
 
 use crate::cli::DevCommand;
+use crate::cloud::http_client::HttpCoordinatorClient;
 
 pub fn run(cmd: DevCommand) -> Result<()> {
     match cmd {
@@ -55,21 +64,38 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             browser_seed,
             provider,
         } => {
-            let report = tokio::runtime::Builder::new_current_thread()
+            let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .build()?
-                .block_on(jita_session::gdk::run_gdk(&jita_session::M0Config {
-                    dir,
-                    session_id: session,
-                    workspace,
-                    steps,
-                    step_delay_ms,
-                    checkpoints,
-                    container,
-                    browser,
-                    browser_seed,
-                    provider,
-                }))?;
+                .build()?;
+            let cfg = jita_session::M0Config {
+                dir,
+                session_id: session,
+                workspace,
+                steps,
+                step_delay_ms,
+                checkpoints,
+                container,
+                browser,
+                browser_seed,
+                provider,
+            };
+            let outcome = runtime.block_on(async move {
+                let cancel = jita_session::gdk::new_cancel_token();
+                let stopped = Arc::new(AtomicBool::new(false));
+                install_signal_handlers(cancel.clone(), stopped.clone())?;
+                let lease = configured_lease(&cfg.session_id, &cfg.dir).await?;
+                let report = jita_session::gdk::run_gdk_with_cancel_and_lease(
+                    &cfg,
+                    cancel,
+                    lease,
+                )
+                .await?;
+                Ok::<_, anyhow::Error>((report, stopped.load(Ordering::SeqCst)))
+            });
+            // 取消后阻塞工具可能还卡在底层命令里。进程要按「停止」及时退出，
+            // 不能为了等阻塞线程而无限挂住；工具自身的截止时间负责清理子进程。
+            runtime.shutdown_timeout(Duration::from_millis(100));
+            let (report, stopped_by_signal) = outcome?;
             println!(
                 "{}",
                 json!({
@@ -79,6 +105,7 @@ pub fn run(cmd: DevCommand) -> Result<()> {
                     "tool_calls": report.tool_calls,
                     "metrics": report.metrics,
                     "hook_events": report.hook_events,
+                    "stopped_by_signal": stopped_by_signal,
                 })
             );
         }
@@ -261,4 +288,86 @@ fn render_timeline(session: &str, records: &[jita_protocol::Record]) {
         println!("│ [{:04}] {} {:<12}{} {}", r.seq, tag, key, extra, payload);
     }
     println!("└─ {} records total", records.len());
+}
+
+/// 第一次 SIGINT/SIGTERM：标记并取消当前回合，让状态机在写完当前工具调用后收尾。
+/// 第二次：不再等待，立刻退出（运维/执行器的强制手段）。
+#[cfg(unix)]
+fn install_signal_handlers(
+    cancel: jita_session::gdk::CancellationToken,
+    stopped: Arc<AtomicBool>,
+) -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut sigint = signal(SignalKind::interrupt())?;
+    let mut sigterm = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
+        }
+        stopped.store(true, Ordering::SeqCst);
+        cancel.cancel();
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
+        }
+        std::process::exit(130);
+    });
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers(
+    _cancel: jita_session::gdk::CancellationToken,
+    _stopped: Arc<AtomicBool>,
+) -> Result<()> {
+    Ok(())
+}
+
+/// 配置了 coordinator 时构造真实租约：身份用于签名，名册决定「有没有可替补的
+/// 节点」，续约在 `DriverLease` 的后台线程里跑，回合热路径不联网。
+async fn configured_lease(session: &str, dir: &Path) -> Result<Option<DriverLease>> {
+    let Some(settings) = config::effective_coordinator() else {
+        return Ok(None);
+    };
+    let node = if settings.node_name.trim().is_empty() {
+        "local".to_owned()
+    } else {
+        settings.node_name.clone()
+    };
+    let secret = crate::cloud::cli::load_identity_public(&node)?;
+    let client: Arc<dyn CoordinatorClient> =
+        Arc::new(HttpCoordinatorClient::new(&settings.url, &node, secret));
+
+    // 名册查询只在启动时做一次，给等待设截止时间；查不到时按最保守的
+    // 「可能有替补节点」处理，避免多机断网时误放行外部副作用。
+    let probe_client = client.clone();
+    let probe_node = node.clone();
+    let has_peers = match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || probe_client.pool_nodes()),
+    )
+    .await
+    {
+        Ok(Ok(Ok(reply))) => reply
+            .nodes
+            .iter()
+            .any(|candidate| candidate.approved && candidate.name != probe_node),
+        _ => true,
+    };
+
+    let epoch = existing_session_epoch(dir, session)?;
+    Ok(Some(DriverLease::start(
+        session, &node, epoch, has_peers, client,
+    )))
+}
+
+/// 已有会话沿用日志里的 epoch；新会话从 coordinator 的引导 epoch 0 开始。
+fn existing_session_epoch(dir: &Path, session: &str) -> Result<u64> {
+    let path = jita_core::log_path(dir, session);
+    if !path.exists() {
+        return Ok(0);
+    }
+    Ok(jita_core::session_log::replay(&path)?.epoch)
 }
