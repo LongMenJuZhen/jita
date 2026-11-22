@@ -2,6 +2,9 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::{Tool, ToolContext, ToolResult, arg_str, object};
 
@@ -33,27 +36,82 @@ impl Tool for ShellTool {
         let timeout = args
             .get("timeout")
             .and_then(Value::as_u64)
-            .unwrap_or(120)
-            .to_string();
-        // 用系统 timeout 包一层，避免挂住 agent；没有 timeout 时直接 sh -c
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c");
-        if std::process::Command::new("timeout")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
-            cmd.arg(format!("timeout {timeout} sh -c {}", shell_quote(command)));
-        } else {
-            cmd.arg(command);
-        }
-        let out = cmd
+            .unwrap_or(120);
+
+        // 不再依赖系统 `timeout` 命令：Rust 侧计时，超时后杀整个进程组，
+        // 这样系统没有 timeout 时也不会无限挂住（文档 00「可靠」）。
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(command)
             .current_dir(&workdir)
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // 独立进程组，超时可连同 sh 派生的子进程一起杀掉。
+            cmd.process_group(0);
+        }
+        let mut child = cmd
+            .spawn()
             .with_context(|| format!("执行 shell 命令失败：{command}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stdout_thread = stdout.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let stderr_thread = stderr.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+
+        let started = Instant::now();
+        let deadline = Duration::from_secs(timeout);
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= deadline {
+                kill_process_tree(&mut child);
+                let _ = child.wait();
+                break None;
+            }
+            let remaining = deadline.saturating_sub(elapsed);
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        };
+
+        let stdout = join_output(stdout_thread);
+        let stderr = join_output(stderr_thread);
+        if status.is_none() {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let hint = format!(
+                "工具不可用：shell 命令在 {elapsed_ms}ms 内未结束，已终止进程组"
+            );
+            return Ok(ToolResult::json(
+                "shell",
+                json!({
+                    "error": {
+                        "kind": "timeout",
+                        "tool": "shell",
+                        "after_ms": elapsed_ms,
+                        "hint": hint,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                    }
+                }),
+                format!("{hint}\n{stdout}{stderr}"),
+            ));
+        }
+
+        let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
         let output = format!(
             "{stdout}{}{}",
             if stderr.is_empty() { "" } else { "\n[stderr]\n" },
@@ -62,7 +120,7 @@ impl Tool for ShellTool {
         Ok(ToolResult::json(
             "shell",
             json!({
-                "exit_code": out.status.code().unwrap_or(-1),
+                "exit_code": exit_code,
                 "stdout": stdout,
                 "stderr": stderr,
             }),
@@ -71,13 +129,33 @@ impl Tool for ShellTool {
     }
 }
 
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+fn join_output(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> String {
+    handle
+        .and_then(|handle| handle.join().ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn kill_process_tree(child: &mut Child) {
+    let pid = child.id();
+    // 进程组 id 在 process_group(0) 后等于子进程 pid；负号表示整个组。
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg(format!("-{pid}"))
+        .status();
+    let _ = child.kill();
+}
+
+#[cfg(not(unix))]
+fn kill_process_tree(child: &mut Child) {
+    let _ = child.kill();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn shell_runs_in_workspace_and_captures_output() {
@@ -90,6 +168,37 @@ mod tests {
             .unwrap();
         assert!(result.output.contains("hi"));
         assert_eq!(result.structured["exit_code"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_timeout_kills_command_and_returns_structured_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "jita-shell-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext::new(dir.clone());
+        let started = Instant::now();
+        let result = super::super::Registry::all()
+            .execute(
+                "shell",
+                &json!({"command": "sleep 3600", "timeout": 1}),
+                &ctx,
+            )
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "shell 超时没有在截止时间附近返回：{:?}",
+            started.elapsed()
+        );
+        assert_eq!(result.structured["error"]["kind"], "timeout");
+        assert_eq!(result.structured["error"]["tool"], "shell");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

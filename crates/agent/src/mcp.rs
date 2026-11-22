@@ -6,9 +6,12 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpServer {
@@ -52,17 +55,66 @@ pub fn namespaced(server: &McpServer, tool: &str) -> String {
     format!("{}_{}", server.name, tool)
 }
 
+/// MCP 请求超时/断连的结构化错误（文档 00「可靠」：工具失联要转成
+/// agent 能理解的错误，而不是无限阻塞）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpRequestError {
+    pub kind: &'static str,
+    pub method: String,
+    pub after_ms: u64,
+    pub hint: String,
+}
+
+impl McpRequestError {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "error": {
+                "kind": self.kind,
+                "tool": self.method,
+                "after_ms": self.after_ms,
+                "hint": self.hint,
+            }
+        })
+    }
+}
+
+impl fmt::Display for McpRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.to_json())
+    }
+}
+
+impl std::error::Error for McpRequestError {}
+
+/// MCP 请求默认截止时间；可用 JITA_MCP_TIMEOUT_MS 覆盖。
+pub const DEFAULT_MCP_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn default_timeout() -> Duration {
+    std::env::var("JITA_MCP_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_MCP_TIMEOUT)
+}
+
 /// stdio MCP 客户端（newline-delimited JSON-RPC）。
 /// 真实启动 server 进程、initialize、tools/list、tools/call，不依赖 node/wrangler。
+/// 读取放在独立线程里，`request` 只带截止时间地收结果，避免卡在 `read_line`。
 pub struct McpClient {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    lines: Receiver<Result<Value, String>>,
     next_id: u64,
+    timeout: Duration,
 }
 
 impl McpClient {
     pub fn spawn(server: &McpServer) -> Result<Self> {
+        Self::spawn_with_timeout(server, default_timeout())
+    }
+
+    pub fn spawn_with_timeout(server: &McpServer, timeout: Duration) -> Result<Self> {
         anyhow::ensure!(
             server.transport == "stdio",
             "目前只支持 stdio MCP server：{}",
@@ -81,13 +133,42 @@ impl McpClient {
             .spawn()
             .with_context(|| format!("启动 MCP server {} 失败", server.name))?;
         let stdin = child.stdin.take().context("MCP stdin")?;
-        let stdout = BufReader::new(child.stdout.take().context("MCP stdout")?);
+        let stdout = child.stdout.take().context("MCP stdout")?;
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = tx.send(Err("MCP server 提前退出".to_owned()));
+                        break;
+                    }
+                    Ok(_) => {
+                        if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
+                            if tx.send(Ok(value)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(format!("读取 MCP 响应失败：{error}")));
+                        break;
+                    }
+                }
+            }
+        });
         Ok(Self {
             child,
             stdin,
-            stdout,
+            lines,
             next_id: 1,
+            timeout,
         })
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -101,20 +182,57 @@ impl McpClient {
         });
         writeln!(self.stdin, "{}", msg)?;
         self.stdin.flush()?;
-        // 跳过 notification（没有 id），直到拿到本请求的响应
+        let started = Instant::now();
+        let deadline = started + self.timeout;
+        // 跳过 notification（没有 id），直到拿到本请求的响应；每次接收都
+        // 使用剩余时间，避免多条 notification 把总等待拖过截止时间。
         loop {
-            let mut line = String::new();
-            let n = self.stdout.read_line(&mut line)?;
-            if n == 0 {
-                bail!("MCP server 提前退出（{method}）");
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(self.timeout_error(method, started).into());
             }
-            let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
-            if v.get("id").and_then(Value::as_u64) == Some(id) {
-                if let Some(err) = v.get("error") {
+            let value = match self.lines.recv_timeout(remaining) {
+                Ok(Ok(value)) => value,
+                Ok(Err(hint)) => {
+                    return Err(McpRequestError {
+                        kind: "disconnected",
+                        method: method.to_owned(),
+                        after_ms: started.elapsed().as_millis() as u64,
+                        hint: format!("工具不可用：{hint}（{method}）"),
+                    }
+                    .into());
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(self.timeout_error(method, started).into());
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(McpRequestError {
+                        kind: "disconnected",
+                        method: method.to_owned(),
+                        after_ms: started.elapsed().as_millis() as u64,
+                        hint: format!("工具不可用：MCP 响应通道已关闭（{method}）"),
+                    }
+                    .into());
+                }
+            };
+            if value.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(err) = value.get("error") {
                     bail!("MCP 错误：{err}");
                 }
-                return Ok(v.get("result").cloned().unwrap_or(json!({})));
+                return Ok(value.get("result").cloned().unwrap_or(json!({})));
             }
+        }
+    }
+
+    fn timeout_error(&self, method: &str, started: Instant) -> McpRequestError {
+        McpRequestError {
+            kind: "timeout",
+            method: method.to_owned(),
+            after_ms: started.elapsed().as_millis() as u64,
+            hint: format!(
+                "工具不可用：MCP server 在 {}ms 内没有响应（{method}）",
+                self.timeout.as_millis()
+            ),
         }
     }
 
@@ -206,6 +324,50 @@ for line in sys.stdin:
         assert_eq!(tools, vec!["echo".to_owned()]);
         let result = client.call_tool("echo", &serde_json::json!({"text": "ping"})).unwrap();
         assert!(result.to_string().contains("pong"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unresponsive_server_times_out_with_structured_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "jita-mcp-hang-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 读一行（initialize 请求）后完全不响应，模拟失联的 MCP server。
+        let script = r#"import sys, time
+sys.stdin.readline()
+time.sleep(3600)
+"#;
+        let file = dir.join("hang_mcp.py");
+        std::fs::write(&file, script).unwrap();
+        let server = McpServer {
+            name: "hang".into(),
+            transport: "stdio".into(),
+            command: Some(format!("python3 {}", file.display())),
+            url: None,
+            tools: vec![],
+            resources: BTreeMap::new(),
+            enabled: true,
+        };
+        let mut client =
+            McpClient::spawn_with_timeout(&server, Duration::from_millis(300)).unwrap();
+        let started = Instant::now();
+        let error = client.initialize().unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "MCP 超时没有在截止时间附近返回：{:?}",
+            started.elapsed()
+        );
+        let error = error.downcast::<McpRequestError>().expect("结构化 MCP 错误");
+        assert_eq!(error.kind, "timeout");
+        assert_eq!(error.method, "initialize");
+        assert_eq!(error.to_json()["error"]["kind"], "timeout");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
