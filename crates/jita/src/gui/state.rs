@@ -10,7 +10,7 @@ use jita_protocol::ProviderSettings;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::gui::keys::{Chord, KeyMap, Resolution, Stroke, CHORD_TIMEOUT};
+use crate::gui::keys::{KeyMap, Shortcut};
 use crate::gui::node::{NodeHandle, TimelineRow};
 use crate::link::SessionSummary;
 use crate::node::default_sessions_dir;
@@ -29,13 +29,6 @@ pub enum SettingsTab {
     Cloud,
     Shortcuts,
     About,
-}
-
-/// 多键 chord 等待状态（Zed 风格：1 秒超时）。
-#[derive(Clone, Debug)]
-pub struct PendingChord {
-    pub strokes: Vec<Stroke>,
-    pub since: Instant,
 }
 
 /// `jita cloud status` 的投影（界面只读这个，不自己造状态）。
@@ -130,12 +123,8 @@ pub struct State {
     pub tray_rx: Option<
         std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<crate::gui::tray::TrayCommand>>>,
     >,
-    /// 快捷键映射（默认 + `keymap.json`；启动时加载一次）
+    /// 快捷键映射（默认 + `keymap.conf`；启动时加载一次）
     pub keys: KeyMap,
-    /// 正在等待第二/第三个键的 chord
-    pub pending_chord: Option<PendingChord>,
-    /// 状态带上的 chord 提示（如 `Ctrl+K …`）
-    pub chord_hint: Option<String>,
     pub settings: SettingsState,
     pub new_title: String,
     pub new_workspace: String,
@@ -205,8 +194,6 @@ impl State {
             new_session_open: false,
             tray_rx: None,
             keys: KeyMap::load(),
-            pending_chord: None,
-            chord_hint: None,
             settings,
             new_title: String::new(),
             new_workspace: String::new(),
@@ -354,25 +341,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 // 会话状态由日志决定，无需额外写状态
             }
             let _ = (before, sessions_before);
-            // 多键 chord 超时：执行已精确匹配的前缀动作（Zed 也是 1 秒）
-            if let Some(pending) = state.pending_chord.as_ref() {
-                if pending.since.elapsed() >= CHORD_TIMEOUT {
-                    let chord = Chord(pending.strokes.clone());
-                    let action = {
-                        let active = active_contexts(state);
-                        state
-                            .keys
-                            .exact(&active, &chord)
-                            .and_then(|r| r.action.clone())
-                    };
-                    let digit = digit_from_chord(&chord);
-                    state.pending_chord = None;
-                    state.chord_hint = None;
-                    if let Some(action) = action {
-                        return run_action(state, &action, digit);
-                    }
-                }
-            }
             // 设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新一次 coordinator 状态
             if state.overlay == Overlay::Settings
                 && !state.cloud.busy
@@ -625,7 +593,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let _ = std::fs::write(&path, "[]\n");
+                let _ = std::fs::write(&path, "# 动作=按键（每行一条）\n");
             }
             match std::process::Command::new("xdg-open").arg(&path).spawn() {
                 Ok(_) => state.notice = Some(format!("已打开 keymap：{}", path.display())),
@@ -853,79 +821,19 @@ fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
     let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return Task::none();
     };
-    let Some(stroke) = Stroke::from_iced(&key, modifiers) else {
+    let Some(shortcut) = Shortcut::from_iced(&key, modifiers) else {
         return Task::none();
     };
-    let mut strokes = state
-        .pending_chord
-        .as_ref()
-        .map(|p| p.strokes.clone())
-        .unwrap_or_default();
-    strokes.push(stroke);
-    let chord = Chord(strokes);
-
-    enum Outcome {
-        Execute(Option<String>, Option<usize>),
-        Pending,
-        None,
-    }
-    let outcome = {
-        let active = active_contexts(state);
-        match state.keys.resolve(&active, &chord) {
-            Resolution::Execute(rule) => {
-                Outcome::Execute(rule.action.clone(), digit_from_chord(&chord))
-            }
-            Resolution::Pending => Outcome::Pending,
-            Resolution::None => Outcome::None,
-        }
+    let Some(binding) = state.keys.resolve(&shortcut) else {
+        return Task::none();
     };
-
-    match outcome {
-        Outcome::Execute(action, digit) => {
-            state.pending_chord = None;
-            state.chord_hint = None;
-            match action {
-                Some(action) => run_action(state, &action, digit),
-                None => Task::none(), // keymap 里的 null：显式禁用
-            }
-        }
-        Outcome::Pending => {
-            state.chord_hint = Some(chord.label());
-            state.pending_chord = Some(PendingChord {
-                strokes: chord.0,
-                since: Instant::now(),
-            });
-            Task::none()
-        }
-        Outcome::None => {
-            // chord 中途按错（Zed 行为：清除等待、不执行）；不是 chord 则完全放行
-            state.pending_chord = None;
-            state.chord_hint = None;
-            Task::none()
-        }
-    }
-}
-
-/// 当前 UI 上下文（Zed 风格的简化版：没有 context 树，只有层）。
-fn active_contexts(state: &State) -> Vec<&'static str> {
-    let mut v = vec!["Global"];
-    match state.overlay {
-        Overlay::Settings => {
-            v.push("Overlay");
-            v.push("Settings");
-        }
-        Overlay::None => v.push("Sessions"),
-        _ => v.push("Overlay"),
-    }
-    v
-}
-
-fn digit_from_chord(chord: &Chord) -> Option<usize> {
-    chord
-        .0
-        .last()
-        .and_then(|s| s.key.parse::<usize>().ok())
-        .filter(|n| (1..=9).contains(n))
+    let action = binding.action.clone();
+    let digit = shortcut
+        .key
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=9).contains(n));
+    run_action(state, &action, digit)
 }
 
 /// keymap 里的 action → 现有 Message/状态逻辑。

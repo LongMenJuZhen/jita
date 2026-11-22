@@ -1,10 +1,23 @@
 # 15 · agent 功能对照与实现
 
-> 目标：opencode（anomalyco/opencode v2.3.0）有的 agent 功能，jita 都要有。
+> 目标：以 opencode（anomalyco/opencode v2.3.0）为参考，但按第 0 节的三原则取舍；
+> W5 后不再追求逐项对齐。
 > 本文是功能对照与实现索引；正确性核心仍遵守 [02](02-session-and-failover.md)。
 > 研究方式：浅克隆 `https://github.com/anomalyco/opencode` 到 `/tmp/opencode-ref`，
 > 读 `packages/core/src/{agent,permission,tool,session,command,skill,reference}*` 与
 > `packages/schema/src/{agent,config/agent,permission,config/command}*`。
+
+## 0. 取舍原则
+
+按 `docs/00-principles.md` 的三条原则判断：一项功能如果既不让无人值守长任务**更稳**、
+**更快**，也不让它**更能被 agent 驱动**，而且维护成本明显，就不做；已经存在的此类功能
+予以删除。本文对照表里仍会保留 opencode 的原始能力名，用来解释差异，但 jita 侧已删除的
+条目会明确标注「已删除（理由：与三原则无关、维护成本高）」。
+
+W5 删除了：媒体生成工具、`jita agent share` 本地导出、`artifact_*`/`automation_*`
+命名空间真实动作（含仅为它们存在的顶层登记工具）、formatter 的条件启用细则，以及 GUI
+keymap 的 chord/context/平台块/优先级与冲突检测。保留 `worktree_*`、`session_read`、
+`todo`、`task`/subagent、写后格式化机制与配置覆盖，以及一张平铺的快捷键表。
 
 ## 1. 功能对照
 
@@ -15,8 +28,8 @@
 | agent 选择 | Tab 切换、`@general` 提及、hidden 不进补全 | `jita agent list|show|run`、GUI Tab / `@`、composer |
 | 权限 | `Rule{action,resource,effect}`、last-match 通配、默认 4 条 + `external_directory ask`；`once/always/reject`；路径动作 `~`/`$HOME` 展开、越界询问批准后放行；**多资源求值取最严**（对齐 `evaluateInput`）、`allows`/`assertNotDenied`（只判定不询问）、`Blocked`（结构化拒绝带 rules/reason）、`Unattended`（无人值守）、`ignoresCase`（darwin）、`save`/`always` 批量放行；`jita agent permission check` 可核对 | `jita_agent::permission` + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门（deny 日志带 Blocked） |
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
-| 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` + 真实动作子工具 `artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、`session_read` | `tools::meta` / `tools::actions` |
-| 工具（其它） | `image-generate`(精确名 `experimental_image_generate`)、`video-generate`(`experimental_video_generate`)、`mcp-resource`、`mcp-events`、`opencode`、`codemode` + `opencode` 命名空间真实动作 `worktree_create/list/remove`、`models`、`list_mcp_resources`/`read_mcp_resource`/`list_mcp_events` | `tools::media` / `tools::meta` / `tools::codemode` / `tools::actions` |
+| 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` + 真实动作子工具 `artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、`session_read` | `todo`/`question`/`task`/`skill`/`session-search`/`session_read` 由 `tools::meta` / `tools::actions` 实现；`artifact`/`automation` 及全部 `artifact_*`/`automation_*` 子工具**已删除（理由：与三原则无关、维护成本高）** |
+| 工具（其它） | `image-generate`(精确名 `experimental_image_generate`)、`video-generate`(`experimental_video_generate`)、`mcp-resource`、`mcp-events`、`opencode`、`codemode` + `opencode` 命名空间真实动作 `worktree_create/list/remove`、`models`、`list_mcp_resources`/`read_mcp_resource`/`list_mcp_events` | `mcp-resource`/`mcp-events`/`opencode`/`codemode`/`worktree_*`/`models`/`list_mcp_*`/`read_mcp_resource` 由 `tools::meta` / `tools::codemode` / `tools::actions` 实现；媒体生成工具**已删除（理由：与三原则无关、维护成本高）** |
 | 工具 direct 分流（阶段 L） | 对齐 v2.3.0 `core/tool.ts` 的 `snapshot(permissions)` 与 codemode 工具的 `direct` 分流（该 tag 的 `schema/tool.ts` 无 `hidden` 字段）；命名空间/codemode 子工具 `direct=false`，不进主模型清单，由 codemode catalog 编排或按名调用（既保持小模型工具集稳定，又不丢精确名） | `tools::Tool::direct` / `Registry::model_descriptors` / `AgentRuntime::descriptors` / `jita agent tools` 分类输出 |
 | `codemode`（阶段 L） | opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为**按调用计划逐个真实执行**工具（含命名空间子工具），结果随完成记录写日志 | `tools::codemode`（真实执行，非仅返回契约） |
 | 系统提示 | 环境信息 + instructions（`AGENTS.md` 优先、`CLAUDE.md` 回退、全局 `~/.claude/CLAUDE.md` 回退、`instruction` 配置 + config.instructions 路径/glob/URL、global 先渲染） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction`（`prefer_agents`/`discover_with_home`） / `config` |
@@ -29,9 +42,9 @@
 | hooks | `tool.execute.before/after`、permission、compaction、title、`session.idle`；`session`/`tool`/`permission`/`shell`/`aisdk` 等域与域过滤注册 | `hooks`（8 域 15 事件，`HookDomain`/`register`/`has`/`fire`）+ **15 事件全量运行时触发**：11 个在 GDK/provider、`SessionIdle` 在会话循环结束、`TitleGenerated`/`SummaryGenerated`/`Compacted`/`PermissionReplied` 在对应 CLI 动作；`GdkReport.hook_events` / 命令输出 `hook_events`/`hook_feedback` 可见 |
 | 模型 | agent 级 `model`/`variant`/`temperature`/`top_p`、`request` headers/body | `definition` + `jita-session::provider` |
 | 输出 | 截断、metadata、diff | `tools::ToolResult` |
-| 写后格式化 | `core/formatter/builtins.ts` **26 个**内置格式化器，按扩展名匹配 + 条件启用（findUp `package.json` 依赖 / `biome.json` / `.clang-format` / `.ocamlformat` / `composer.json` / `ruff.toml`、`air`/`uv` 的 `--help` 探测）+ `BUN_BE_BUN` environment + `$FILE` 模板，写后自动跑 | `formatter`（内置 26 个 + `FormatterEnable` 条件）+ `tools::fs` 的 `format_written`，由 `config.formatter` 每条目 `disabled`/`command`/`extensions`/`environment` 覆盖 |
+| 写后格式化 | `core/formatter/builtins.ts` **26 个**内置格式化器，按扩展名匹配 + 条件启用（findUp `package.json` 依赖 / `biome.json` / `.clang-format` / `.ocamlformat` / `composer.json` / `ruff.toml`、`air`/`uv` 的 `--help` 探测）+ `BUN_BE_BUN` environment + `$FILE` 模板，写后自动跑 | 保留写后格式化机制与 `config.formatter` 的 `disabled`/`command`/`extensions` 覆盖；内置只留 `gofmt`/`prettier`/`ruff`/`rustfmt`，命令存在即用。条件启用细则（findUp 依赖探测、`--help` 探测、`BUN_BE_BUN`、`environment`）**已删除（理由：与三原则无关、维护成本高）** |
 | LSP 诊断 | `config.lsp` servers（`command`/`extensions`/`env`/`initialization`/`disabled`）→ diagnostics | `lsp::LspClient`（stdio、`Content-Length` 帧、initialize→didOpen→publishDiagnostics→shutdown）+ `lsp-diagnostics` 工具 |
-| 配置 | `config.toml`：`default_agent`/`model`/`permissions`/`agents`/`commands`/`instructions`/`skills`/`references`/`formatter`/`lsp` + 声明式字段（`watcher`/`plugins`/`mcp`/`compaction`/`worktree`/`warming`/`websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`） | `config::AgentConfig`（全局→项目合并，`JITA_CONFIG_DIR` 覆盖）+ `jita agent config` |
+| 配置 | `config.toml`：`default_agent`/`model`/`permissions`/`agents`/`commands`/`instructions`/`skills`/`references`/`formatter`/`lsp` + 声明式字段（`watcher`/`plugins`/`mcp`/`compaction`/`worktree`/`warming`/`websearch`/`tool_output`/`media`/`share`/`snapshots`/`experimental`） | `config::AgentConfig`（全局→项目合并，`JITA_CONFIG_DIR` 覆盖）+ `jita agent config`；`share`/`media`/`experimental` 字段**已删除（理由：与三原则无关、维护成本高）** |
 
 ## 2. 分层
 
@@ -146,6 +159,10 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     `|-`）容错重试，避免整个 frontmatter 被丢弃；`parse_rules` 对 pathActions
     （read/edit/external_directory）规则资源展开 `~`/`$HOME`，bash 等 shell 文本
     不改写（对齐 `expandPermissions`）。`jita agent show` 可见证据。
+19. **W5 删减**：删除 media 生成工具、`jita agent share` 导出、`artifact_*`/`automation_*`
+    命名空间真实动作（含仅为它们存在的顶层登记工具）、formatter 条件启用细则，以及 GUI
+    keymap 的 chord/context/平台块/优先级与冲突检测。保留 `worktree_*`、`session_read`、
+    `todo`、`task`/subagent、写后格式化机制与配置覆盖、平铺快捷键表。理由见第 0 节。
 
 ## 5. 与 opencode 的差异（有意保留）
 
@@ -153,14 +170,13 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 - 所有工具默认在**工作区内**执行；工作区外路径需 `external_directory` 权限批准
   （默认 `ask`，可 `jita agent permission allow external_directory <dir>` 持久化放行），
   外部副作用仍走文档 02 的意图记录 + 权限系统；
-- 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
+- 单机断网可用：`webfetch`/`websearch` 在无网络时明确报错而不挂住；媒体生成工具已删除；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
 - LSP：实现了完整的 stdio LSP 客户端与 `lsp-diagnostics` 工具，但**外部语言服务器二进制**
   （rust-analyzer/gopls/tsserver…）需要用户本机安装并在 `config.lsp` 声明；未配置时明确报错。
-- formatter：内置表精确对齐 opencode 的 26 个格式化器 + 条件启用（阶段 N）；按扩展名、
-  项目配置/依赖、`--help` 探测决定是否启用，机器上没装对应二进制就跳过（不静默改文件）。
-  ruff/air/uv 用 `--help` / 配置文件探测近似 opencode 的 Effect（不引入 JS 运行时），
-  `prettier`/`biome` 等需项目里有对应配置或依赖才启用，避免格式化无关项目。
+- formatter：保留写后格式化机制与用户覆盖；内置只留 `gofmt`/`prettier`/`ruff`/`rustfmt`，
+  命令存在即用，机器上没装对应二进制就跳过（不静默改文件）。opencode 式的条件启用细则
+  （findUp 依赖探测、`--help` 探测、`BUN_BE_BUN`、per-entry `environment`）已删除。
 - config.references 的 `git` 源只保留解析，不做 clone（需网络 + 凭据）；`local` 源完整可用。
 - config 的声明式字段保留解析。这里**如实区分**（对照 opencode v2.3.0 源码核查，避免
   用「需外部服务/架构不同」一句话把能本地做的也搪塞过去）：
@@ -170,13 +186,12 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     `username`/`timezone` 注入 `# Environment` 段、`tool_output.max_lines` 按行截断、
     `worktree.directory`（`~/` 展开）覆盖 worktree 工具目录、`config.snapshots` 开关字段
     装配进 `ToolContext`（**仅字段与 helper，尚无 snapshot_* 工具消费**，不虚称已生效）。
-    `worktree` / `share` / `mcp` 三者的**能力**分别由 `worktree_create/list/remove` 工具
-    （阶段 L）、`jita agent share` CLI（阶段 M）、`mcp.rs` stdio 客户端 + 独立 `mcp.json`
-    （阶段 E）落地；`[share]` / `[mcp]` 两个 `config.toml` 字段本身**仍零消费**
-    （阶段 S 待接）。`mcp.timeout+servers` 合并同属待接。
-  - **纯本地可做、尚未接线的**（诚实记为待补，不是「不能做」）：`media`（图片尺寸/base64
-    归一化）、`watcher.ignore`（FS 监听）、`experimental` 的多数本地 flag、`policies` 8 个
-    action 的本地判定、`mcp.timeout+servers` 合并、`[share]` 字段消费（阶段 S 待接）。
+    `worktree` / `mcp` 的**能力**分别由 `worktree_create/list/remove` 工具（阶段 L）、
+    `mcp.rs` stdio 客户端 + 独立 `mcp.json`（阶段 E）落地；`[mcp]` 的 `config.toml`
+    字段本身**仍零消费**（阶段 S 待接）。`mcp.timeout+servers` 合并同属待接。
+    `share` / `media` / `experimental` 配置字段已随对应功能删除。
+  - **纯本地可做、尚未接线的**（诚实记为待补，不是「不能做」）：`watcher.ignore`（FS 监听）、
+    `policies` 8 个 action 的本地判定、`mcp.timeout+servers` 合并（阶段 S 待接）。
     `snapshots` 需单独说清：底层 `crates/core/checkpoint.rs` **已有** git tree 内容寻址
     `snapshot()/restore()/verify()` 并在 M1 failover 真实接线（`gdk.rs` checkpoints）；
     阶段 S 第一批只装配了 `config.snapshots` 开关字段（无工具消费），仍缺 `files/diff`
@@ -200,13 +215,17 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 
 ## 6. 实现状态与证据（阶段 A–R + 阶段 S 第一批暂停检查点）
 
-对照表第 1 节的全部条目已实现，分层与目录约定见第 2/3 节。可见证据：
+> 本节保留阶段 A–S 的历史证据。W5 删减后，证据里的 `artifact_*`/`automation_*`、
+> `jita agent share`、media 生成工具、formatter 26 项与条件启用、Zed 风格 keymap 已不再
+> 存在；保留项仍应按下方命令回归。对照表第 1 节已按当前状态标注。
+
+分层与目录约定见第 2/3 节。可见证据：
 
 | 功能 | 证据 |
 | --- | --- |
 | 内置 7 个 agent、自定义 frontmatter（v1/v2）、发现、覆盖/禁用、default_agent、@ 提及 | `cargo test -p jita-agent definition::tests`（agent 定义/发现/frontmatter 解析） |
 | 权限规则（last-match 通配、默认 `.env` ask、~/$HOME 展开、ask/once/always/reject） | `cargo test -p jita-agent permission::tests` |
-| 24 个 opencode 工具 + 5 个别名，全部真实可执行（fs/shell/web/meta/media/codemode） | `cargo test -p jita-agent tools::*`（各工具模块单测） |
+| opencode 工具 + 别名，全部真实可执行（fs/shell/web/meta/codemode；media 已删除） | `cargo test -p jita-agent tools::*`（各工具模块单测） |
 | instructions / system prompt / @ 引用 / 命令 / skills / compaction / title / summary / todo / hooks / MCP stdio 客户端 | `cargo test -p jita-agent`（各库层模块单测） |
 | GDK 接入（工具清单按 agent 权限过滤、call 权限闸门、system prompt 组装） | `cargo test -p jita-session`（GDK 接入单测） |
 | hooks 运行时（tool.before/after、permission.ask 落盘）+ agent 级模型参数（model/variant/temperature/top_p/steps/headers/body） | `cargo test -p jita-session agent_runtime::tests` / `provider::tests`；`cargo test -p jita --test agent_runtime`（hooks 落盘 / 默认不新增记录 2 项） |
@@ -214,7 +233,7 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | GUI 状态（注册表/选择/@ 提及、@ 补全/PickMention、权限/todo/hooks 卡片时间线投影） | `cargo test -p jita --test agent_gui_state`（3 项）+ 真窗口截图 `docs/story-shots/17`–`21` |
 | 权限批准闭环（持久规则 + reply + GUI 按钮 + 重跑放行）、task 真实子会话、title/summary/compact 调模型 | `cargo test -p jita-agent permission::tests`（含批准后重跑）、`cargo test -p jita --test agent_runtime`（含 `permission_ask_then_always_reply_allows_rerun`、`subtask_list_and_run_starts_a_real_child_session`、`title_summary_compact_use_real_model_and_fallback_explicitly`）、`cargo test -p jita --test permission_gui`（1 项） |
 | config 层（内联 agents/commands、全局权限、额外 instructions/skills/references、formatter/LSP 配置） | `cargo test -p jita --test agent_config`（4 项端到端：`config` 命令、list/show/tools 接线、项目级合并、真实会话写后格式化）、`cargo test -p jita-agent config::tests` |
-| 写后格式化（26 内置 + 条件启用 + environment，阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项：26 个数量、条件类型/BUN env、`ConfigContains` findUp 依赖、`ConfigFiles`/`Any`、environment 传给进程、真实 rustfmt、disabled 跳过）、`config::tests`（`FormatterSpec` 字段 serde default）、`tools::fs::tests::write_runs_configured_formatter_and_reports_outcome`；`jita agent config` 输出 26 个 `formatter_specs`；真窗口截图 `docs/story-shots/32` |
+| 写后格式化（W5 后：4 个内置 + 配置覆盖） | `cargo test -p jita-agent formatter::tests`（真实 rustfmt、未匹配/命令缺失跳过）、`config::tests`（`FormatterSpec` 字段 serde default）、`tools::fs::tests::write_runs_configured_formatter_and_reports_outcome`；`cargo test -p jita --test agent_config`（真实会话写后格式化） |
 | LSP 诊断（stdio Content-Length 帧、initialize→didOpen→publishDiagnostics、agent 工具） | `cargo test -p jita-agent lsp::tests`（5 项，含 mock LSP server 全流程 + `lsp-diagnostics` 经 Registry 调用） |
 | 额外 instructions / 命名引用源展开 | `cargo test -p jita-agent prompt::tests` / `reference::tests`（config instructions 注入 system prompt、`@<name>/<path>` 展开） |
 | 域化 hooks（8 域 15 事件、域过滤注册、运行时触发） | `cargo test -p jita-agent hooks::tests`、`cargo test -p jita-session agent_runtime::tests::runtime_hook_bus_covers_all_eight_domains`（1 项）；真窗口截图 `docs/story-shots/27` |
@@ -231,7 +250,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 验收可靠性（阶段 Q） | `RemoteState::execute` 单次 `write_all` 原子写 + `entries()` 跳过被 SIGKILL 打断的残缺帧（文档 02 容错）；`jita-core side_effect::tests::remote_log_skips_torn_frames_from_killed_writers`（1 项）；修复 M3 failover 全量并行偶发 `EOF while parsing`，连跑 2 次 `cargo test --workspace` 稳定全绿（当时 239/0，阶段 R 后 243/0） |
 | agent frontmatter v2 解析细则（阶段 R，B5） | `cargo test -p jita-agent definition::tests`（8 项，含 `frontmatter_sanitize_retries_unquoted_colon_and_tag` / `parse_rules_expands_home_only_for_path_actions`）、`cargo test -p jita --test agent_frontmatter`（2 项端到端：`jita agent show` 恢复含冒号/tag 的 description、`~` 规则资源展开而 bash 不改写）；真窗口截图 `docs/story-shots/36` |
 | 阶段 S 第一批（config 声明式字段接线，暂停检查点） | `cargo test -p jita-agent`（`config` / `prompt` / `tools` 各新增 1 项，共 3 项）；`cargo test --workspace` 全绿（数字见末行）；`verify-milestones.sh all` exit=0（291 ok / 0 FAILED）；M0 小模型真实通过；wasm release 1.7M；无头构建 0 个 iced/wgpu；GUI 二进制通过。本批无 GUI 变更，不虚标真窗口截图 |
-| 全量回归（M0–M5 原有门槛 + 新 agent 门槛 + 阶段 S 第一批） | `cargo test --workspace` **246 passed / 0 failed**（`verify-milestones.sh all` exit=0，291 ok） |
+| W5 删减后回归 | `cargo build -p jita` / `cargo build -p jita --no-default-features` 通过；`cargo test -p jita-agent` **96 passed / 0 failed**；`cargo test -p jita --test agent_actions --test agent_config --test agent_command --test config_gui --test instruction_cli --test agent_runtime` 全绿；`cargo clippy -p jita-agent` 无 dead_code 警告 |
+| 全量回归（M0–M5 原有门槛 + 新 agent 门槛 + 阶段 S 第一批） | `cargo test --workspace` **246 passed / 0 failed**（`verify-milestones.sh all` exit=0，291 ok；W5 前的历史数字） |
 
 ### 阶段 S 第一批（暂停检查点，非完整阶段）
 
@@ -274,23 +294,22 @@ session_log append 三处红线）：
   或 `undefined`；`restore` 入参是 `Map<path, snapshotID>`。按对象结构接线会整体错位。
 
 **阶段 S 剩余待评估项**（纯本地、不依赖外部凭据）：`policies` 本地判定 + `jita agent policy check`、
-`media.image` 归一化、snapshot `files/diff` + `snapshot_files`/`snapshot_diff` 工具 + `revert`、
+snapshot `files/diff` + `snapshot_files`/`snapshot_diff` 工具 + `revert`、
 `compaction.buffer` 百分比语义、`tool_output` 一次取 min 对齐、`mcp.timeout+servers` 合并、
-`[share]` 字段消费、`jita agent config` 可见输出扩展、真窗口冒烟。MCP stdio 运行时「不 spawn
+`jita agent config` 可见输出扩展、真窗口冒烟。MCP stdio 运行时「不 spawn
 进程」的缺口属独立子项（需给阻塞 `read_line` 加超时 + 进程池），不混入 config 接线主提交。
 
 ### 有意保留的差异（相对 opencode 2.3.0）
 
-- `webfetch` / `websearch` / `image-generate` / `video-generate`：无外部服务时**明确报错**而不是静默成功；单机离线仍可用脚本模式（这是 jita 的设计目标）。
+- `webfetch` / `websearch`：无外部服务时**明确报错**而不是静默成功；单机离线仍可用脚本模式（这是 jita 的设计目标）。媒体生成工具已删除。
 - `codemode`：opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为让模型提交
   调用计划、由本工具（阶段 L 起）**逐个真实执行**并返回结果（此前「上层会按计划执行」只是
   注释、代码从未执行，阶段 L 已消除该虚标）；不执行任意代码，只执行注册工具。
 - `task` / `subagent`：登记子任务并校验 agent 类型；真实子会话循环由 `jita-session` 的 `run_gdk` 复用（同一套会话日志与重做规则）。
 - `title` / `summary` / `compaction`：提供 opencode 的提示词 + 确定性 fallback；`--model` 时用配置的 OpenAI 兼容端点调模型（未配置/失败显式降级）；结果由 CLI 返回，不写回 `*.hlog`（会话日志仍只存原始消息）。
-- `artifact` / `automation` / `mcp-events`：除原有登记工具外，阶段 L 补齐精确名子工具的
-  真实 CRUD / enabled 状态机 / 资源列举（`actions.rs`），全部走工作区 `.jita/` 本地文件，
-  不依赖云端。automation 只做登记与状态管理，真实 cron/event 调度 + LLM 触发需常驻进程，
-  属后续能力（不谎称已有调度器）。
+- `artifact` / `automation`：阶段 L 曾补齐登记工具与精确名子工具的真实 CRUD / enabled 状态机；
+  W5 判定它们既不让无人值守长任务更稳更快，也不让它更能被 agent 驱动，且维护成本明显，
+  **已删除**。`mcp-events` 保留，资源列举仍由 `list_mcp_events` 等实现。
 - 权限细则（阶段 P 已补齐 `allows`/`assertNotDenied`/`Blocked`/`Unattended`/`ignoresCase`/多资源求值）；
   以下几项 opencode 有、jita 因「会话真相在 `*.hlog` + goose 推理循环」架构不同而有意保留，
   如实标注不谎称接线：`permission.evaluate` **plugin hook 改写 effect**（jita 的 hooks 是

@@ -4,7 +4,7 @@
 //! 而是让模型提交一个**调用计划**，由本工具在会话层按计划逐个真实执行。
 //!
 //! 文档 15 阶段 L：这是命名空间/codemode 子工具（`Policy.direct=false`，
-//! 如 `worktree_create` / `artifact_read` / `automation_pause`）的派发入口——
+//! 如 `worktree_create` / `list_mcp_resources`）的派发入口——
 //! 它们不进主模型工具清单，但会出现在下面的全量 `contracts` 目录里，
 //! 模型通过 codemode 编排它们，副作用真实生效。此前「上层会按计划逐个调用」
 //! 只是注释、代码从未执行，阶段 L 把它补成真实执行（消除虚标）。
@@ -171,19 +171,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ctx.workspace);
     }
 
-    /// 文档 15 阶段 L：codemode 真实执行命名空间子工具（artifact_create 写文件）。
+    /// 文档 15 阶段 L：codemode 真实执行命名空间子工具（worktree_create 建目录）。
     #[test]
     fn codemode_really_executes_namespaced_subtool_plan() {
         let ctx = ctx();
         let reg = Registry::all();
+        // worktree_create 需要真实 git 仓库与一个 HEAD。
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ctx.workspace)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ctx.workspace)
+            .args([
+                "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                "--allow-empty", "-m", "init",
+            ])
+            .status()
+            .unwrap()
+            .success());
         let result = reg
             .execute(
                 "codemode",
                 &json!({
-                    "intent": "写一个 artifact",
+                    "intent": "建一个 worktree",
                     "calls": [{
-                        "tool": "artifact_create",
-                        "args": {"name": "out.txt", "content": "via codemode"},
+                        "tool": "worktree_create",
+                        "args": {"name": "via-codemode"},
                     }],
                 }),
                 &ctx,
@@ -191,10 +209,10 @@ mod tests {
             .unwrap();
         assert_eq!(result.structured["executed"], 1);
         assert_eq!(result.structured["results"][0]["ok"], true);
-        assert_eq!(
-            std::fs::read_to_string(ctx.workspace.join(".jita/artifacts/out.txt")).unwrap(),
-            "via codemode"
-        );
+        assert!(ctx
+            .workspace
+            .join(".jita/worktrees/via-codemode")
+            .exists());
         // 全量契约目录含命名空间子工具（主模型清单不含，见 mod.rs 测试）
         let contracts = result.structured["contracts"].as_array().unwrap();
         assert!(contracts.iter().any(|c| c["tool"] == "worktree_create"));
@@ -210,14 +228,14 @@ mod tests {
             .find(|a| a.id == "plan")
             .unwrap();
         plan.permissions.push(crate::permission::PermissionRule::new(
-            "artifact_create", "*", crate::permission::PermissionEffect::Deny,
+            "worktree_create", "*", crate::permission::PermissionEffect::Deny,
         ));
         ctx.agents = std::sync::Arc::new(vec![plan]);
         ctx.agent = "plan".into();
         assert!(Registry::all()
             .execute(
                 "codemode",
-                &json!({"calls": [{"tool": "artifact_create", "args": {"name":"x","content":"y"}}]}),
+                &json!({"calls": [{"tool": "worktree_create", "args": {"name":"x"}}]}),
                 &ctx,
             )
             .is_err());

@@ -1,6 +1,6 @@
-//! 会话/规划类工具：todo、question、task、skill、session-search、artifact、
-//! automation、opencode、mcp-resource、mcp-events
-//! （对齐 opencode `tool/plugin/{todo,question,subagent,skill,session-search,artifact,automation,opencode,mcp-*}*`）。
+//! 会话/规划类工具：todo、question、task、skill、session-search、opencode、
+//! mcp-resource、mcp-events
+//! （对齐 opencode `tool/plugin/{todo,question,subagent,skill,session-search,opencode,mcp-*}*`）。
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -302,71 +302,6 @@ impl Tool for SessionSearchTool {
     }
 }
 
-// ---------------------------------------------------------------- artifact / automation
-
-fn write_under(ctx: &ToolContext, subdir: &str, name: &str, content: &str) -> Result<String> {
-    anyhow::ensure!(!name.contains("..") && !name.contains('/'), "名称非法：{name}");
-    let dir = ctx.workspace.join(".jita").join(subdir);
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(name);
-    std::fs::write(&path, content)?;
-    Ok(path.display().to_string())
-}
-
-pub struct ArtifactTool;
-
-impl Tool for ArtifactTool {
-    fn name(&self) -> &'static str {
-        "artifact"
-    }
-    fn description(&self) -> &'static str {
-        "把生成物写入工作区 .jita/artifacts/"
-    }
-    fn parameters(&self) -> Value {
-        object(
-            json!({ "name": {"type": "string"}, "content": {"type": "string"} }),
-            &["name", "content"],
-        )
-    }
-    fn execute(&self, args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-        let name = arg_str(args, "name")?;
-        let content = arg_str(args, "content")?;
-        let path = write_under(ctx, "artifacts", name, content)?;
-        Ok(ToolResult::json("artifact", json!({ "path": path }), format!("已写入 {path}")))
-    }
-}
-
-pub struct AutomationTool;
-
-impl Tool for AutomationTool {
-    fn name(&self) -> &'static str {
-        "automation"
-    }
-    fn description(&self) -> &'static str {
-        "登记定时自动化任务（name / schedule / prompt）"
-    }
-    fn parameters(&self) -> Value {
-        object(
-            json!({
-                "name": {"type": "string"},
-                "schedule": {"type": "string"},
-                "prompt": {"type": "string"}
-            }),
-            &["name", "schedule", "prompt"],
-        )
-    }
-    fn execute(&self, args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-        let name = arg_str(args, "name")?;
-        let record = json!({
-            "name": name,
-            "schedule": arg_str(args, "schedule")?,
-            "prompt": arg_str(args, "prompt")?,
-        });
-        let path = write_under(ctx, "automations", &format!("{name}.json"), &record.to_string())?;
-        Ok(ToolResult::json("automation", record, format!("已登记自动化 {path}")))
-    }
-}
-
 // ---------------------------------------------------------------- opencode / mcp
 
 pub struct OpencodeTool;
@@ -542,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn skill_artifact_automation_and_opencode() {
+    fn skill_and_opencode() {
         let mut ctx = ctx();
         ctx.skills = std::sync::Arc::new(vec![SkillInfo {
             id: "review".into(),
@@ -556,22 +491,8 @@ mod tests {
         assert!(s.output.contains("skill_content"));
         assert!(s.output.contains("Check the diff"));
 
-        let a = reg
-            .execute("artifact", &json!({"name": "out.txt", "content": "hi"}), &ctx)
-            .unwrap();
-        assert!(a.output.contains("out.txt"));
-        let auto = reg
-            .execute(
-                "automation",
-                &json!({"name": "daily", "schedule": "0 9 * * *", "prompt": "summarize"}),
-                &ctx,
-            )
-            .unwrap();
-        assert_eq!(auto.structured["name"], "daily");
-        assert!(ctx.workspace.join(".jita/automations/daily.json").exists());
-
         let meta = reg.execute("opencode", &json!({}), &ctx).unwrap();
-        assert!(meta.structured["tools"].as_array().unwrap().len() >= 24);
+        assert!(meta.structured["tools"].as_array().unwrap().len() >= 20);
         assert!(meta.structured["agents"].as_array().unwrap().contains(&json!("build")));
     }
 
