@@ -50,6 +50,41 @@ pub struct SendOptions {
     pub browser: bool,
 }
 
+/// 等待人处理的事件类型。`Permission` 可以经 `Decide` 批准/拒绝；
+/// `NeedsHuman` 是无人值守时跳过的操作，只提示人查看，不能伪造批准记录。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingKind {
+    Permission,
+    NeedsHuman,
+}
+
+/// GUI 后台事件等待的结果。
+///
+/// 不能把超时和错误都折成 `false`：日志暂时读不到时，等待会立刻返回，
+/// 订阅循环若无差别刷新就会变成忙等。错误与超时必须分开。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// 等到了新记录。
+    Changed,
+    /// 到截止时间仍没有新记录。
+    TimedOut,
+    /// 条件本身失败（会话不存在、日志读失败等）。
+    Failed,
+}
+
+/// GUI 侧栏使用的待人工项，全部来自会话日志，不另存界面状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHuman {
+    pub session_id: String,
+    pub seq: Seq,
+    /// 只有 `Permission` 一定可交给 `Decide`；`NeedsHuman` 为 `None`。
+    pub intent_key: Option<String>,
+    pub action: String,
+    pub resources: Vec<String>,
+    pub message: String,
+    pub kind: PendingKind,
+}
+
 impl Default for SendOptions {
     fn default() -> Self {
         Self {
@@ -363,6 +398,118 @@ impl OpExecutor {
                 replica_for: Vec::new(),
             }],
         })
+    }
+
+    /// 只读会话摘要。GUI 与 `ListSessions` 使用同一套标题/父会话解析，
+    /// 但这里不经过 `execute`，因此不会把一个“查看”动作写进幂等日志。
+    pub fn session_summaries(&self) -> Vec<SessionSummary> {
+        self.session_ids()
+            .into_iter()
+            .filter_map(|id| self.session_summary(&id))
+            .collect()
+    }
+
+    /// 所有会话里仍未决定的人工事项。顺序按会话 id、seq 稳定排序。
+    pub fn pending_humans(&self) -> Vec<PendingHuman> {
+        let mut out = Vec::new();
+        for session_id in self.session_ids() {
+            let path = log_path(&self.dir, &session_id);
+            let Ok(rp) = session_log::replay(&path) else {
+                continue;
+            };
+            out.extend(self.pending_humans_in(&session_id, &rp.records));
+        }
+        out
+    }
+
+    /// 单个会话里仍未决定的人工事项；GUI 时间线据此区分「待批准」与「已决定」。
+    pub fn pending_humans_for(&self, session_id: &str) -> Vec<PendingHuman> {
+        let path = log_path(&self.dir, session_id);
+        let Ok(rp) = session_log::replay(&path) else {
+            return Vec::new();
+        };
+        self.pending_humans_in(session_id, &rp.records)
+    }
+
+    /// 当前仍有子进程的会话（含正在等待退出的会话）。
+    pub fn running_sessions(&self) -> Vec<String> {
+        let mut state = lock(&self.state);
+        remove_exited(&mut state);
+        let mut ids: Vec<String> = state
+            .running
+            .keys()
+            .chain(state.stopping.iter())
+            .cloned()
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// 已收到 `StopTurn`、子在 15 秒宽限窗口里的会话。
+    pub fn stopping_sessions(&self) -> Vec<String> {
+        let state = lock(&self.state);
+        let mut ids: Vec<String> = state.stopping.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    /// 只读等待一个会话条件，不写 `ops.jsonl`、不占用 request_id。
+    /// GUI 的事件订阅放在后台线程里调用，并据此区分刷新与退避。
+    pub fn wait_for_event(&self, condition: &WaitCondition, timeout: Duration) -> WaitOutcome {
+        match self.wait_for(condition, timeout.as_millis().min(u64::MAX as u128) as u64) {
+            OperationResult::Ok(_) => WaitOutcome::Changed,
+            OperationResult::Err(OpError::Timeout { .. }) => WaitOutcome::TimedOut,
+            OperationResult::Err(_) => WaitOutcome::Failed,
+        }
+    }
+
+    fn pending_humans_in(&self, session_id: &str, records: &[Record]) -> Vec<PendingHuman> {
+        let mut out = Vec::new();
+        for (index, record) in records.iter().enumerate() {
+            if let Some(perm) = record.payload.get("permission") {
+                let id = perm["id"].as_str().unwrap_or_default();
+                let action = perm["action"].as_str().unwrap_or("*");
+                let resources = string_array(&perm["resources"]);
+                if permission_resolved(records, index, id, action, &resources) {
+                    continue;
+                }
+                let intent_key = perm["intent_key"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| record.intent_key.as_deref())
+                    .or_else(|| (!id.is_empty()).then_some(id))
+                    .map(str::to_owned);
+                out.push(PendingHuman {
+                    session_id: session_id.to_owned(),
+                    seq: record.seq,
+                    intent_key,
+                    action: action.to_owned(),
+                    resources,
+                    message: pending_message(perm, action, &string_array(&perm["resources"])),
+                    kind: PendingKind::Permission,
+                });
+            }
+            if let Some(nh) = record.payload.get("needs_human") {
+                let action = nh["action"].as_str().unwrap_or("*");
+                let resources = string_array(&nh["resources"]);
+                if permission_resolved(records, index, "", action, &resources) {
+                    continue;
+                }
+                let message = pending_message(nh, action, &resources);
+                out.push(PendingHuman {
+                    session_id: session_id.to_owned(),
+                    seq: record.seq,
+                    // needs_human 没有可持久化的权限 id，不能交给 Decide。
+                    intent_key: None,
+                    action: action.to_owned(),
+                    resources: resources.clone(),
+                    message,
+                    kind: PendingKind::NeedsHuman,
+                });
+            }
+        }
+        out
     }
 
     // ---------------------------------------------------------------- SendMessage
@@ -847,36 +994,10 @@ impl OpExecutor {
     fn pending_human(&self, session_id: &str) -> Option<(Seq, String)> {
         let path = log_path(&self.dir, session_id);
         let rp = session_log::replay(&path).ok()?;
-        for (index, record) in rp.records.iter().enumerate() {
-            if let Some(perm) = record.payload.get("permission") {
-                let id = perm["id"].as_str().unwrap_or_default();
-                let action = perm["action"].as_str().unwrap_or("*");
-                let resources = string_array(&perm["resources"]);
-                if permission_resolved(&rp.records, index, id, action, &resources) {
-                    continue;
-                }
-                let what = perm["message"]
-                    .as_str()
-                    .filter(|m| !m.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{action} {}", resources.join(",")));
-                return Some((record.seq, what));
-            }
-            if let Some(nh) = record.payload.get("needs_human") {
-                let action = nh["action"].as_str().unwrap_or("*");
-                let resources = string_array(&nh["resources"]);
-                if permission_resolved(&rp.records, index, "", action, &resources) {
-                    continue;
-                }
-                let what = nh["message"]
-                    .as_str()
-                    .filter(|m| !m.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{action} {}", resources.join(",")));
-                return Some((record.seq, what));
-            }
-        }
-        None
+        self.pending_humans_in(session_id, &rp.records)
+            .into_iter()
+            .next()
+            .map(|pending| (pending.seq, pending.message))
     }
 
     // ------------------------------------------------------------------ 运行状态
@@ -1116,6 +1237,28 @@ fn running_locked(state: &mut ExecState, session_id: &str) -> bool {
     } else {
         true
     }
+}
+
+fn remove_exited(state: &mut ExecState) {
+    let exited: Vec<String> = state
+        .running
+        .iter_mut()
+        .filter_map(|(id, child)| match child.try_wait() {
+            Ok(Some(_)) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    for id in exited {
+        state.running.remove(&id);
+    }
+}
+
+fn pending_message(value: &Value, action: &str, resources: &[String]) -> String {
+    value["message"]
+        .as_str()
+        .filter(|m| !m.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{action} {}", resources.join(",")))
 }
 
 fn open_ops_log(path: &Path) -> Result<File> {

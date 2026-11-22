@@ -4,11 +4,14 @@
 use iced::widget::{
     button, checkbox, column, container, row, scrollable, stack, text, text_input, Space,
 };
-use iced::{Alignment, Element, Length};
+use iced::{alignment, Alignment, Element, Length};
 
 use crate::gui::node::TimelineRow;
 use crate::gui::state::{Message, Overlay, SettingsTab, State};
 use crate::gui::theme::{self, c, fs, sp, *};
+use crate::node::ops::PendingKind;
+use jita_protocol::ops::SessionSummary;
+use std::collections::HashSet;
 
 pub fn view(state: &State) -> Element<'_, Message> {
     // 左侧轨道贯穿整个内容高度；composer 只属于右侧主区域。
@@ -142,58 +145,299 @@ fn band_style(_theme: &iced::Theme) -> container::Style {
 }
 
 fn rail(state: &State) -> Element<'_, Message> {
-    let mut col = column![
-        text("会话").size(fs::META).color(c::TEXT_3),
+    // 会话轨道：每项显示标题与运行状态，分组顺序固定为
+    // 「需要你处理 / 运行中 / 最近」。分组和缩进都只投影日志里的会话摘要。
+    let ordered = ordered_sessions(&state.sessions);
+    let pending_count = state.pending.len();
+    let running_count = ordered
+        .iter()
+        .filter(|s| {
+            state.is_running(&s.session_id) && state.pending_for(&s.session_id).next().is_none()
+        })
+        .count();
+
+    let mut body = column![
+        row![
+            text("会话").size(fs::SMALL).color(c::TEXT_1),
+            Space::new().width(Length::Fill),
+            text(format!("{}", state.sessions.len()))
+                .size(fs::META)
+                .color(c::TEXT_3),
+        ]
+        .align_y(Alignment::Center),
         Space::new().height(sp::S2),
+        button(text("＋ 新会话").size(fs::SMALL))
+            .on_press(Message::OpenNewSession)
+            .style(primary_button)
+            .padding([sp::S2, sp::S3])
+            .width(Length::Fill),
+        Space::new().height(sp::S3),
     ]
     .spacing(sp::S1)
-    .align_x(Alignment::Center);
+    .width(Length::Fill);
 
     if state.sessions.is_empty() {
-        col = col.push(text("·").size(fs::SMALL).color(c::TEXT_3));
-    }
-    for (i, s) in state.sessions.iter().enumerate() {
-        let selected = Some(&s.session_id) == state.selected.as_ref();
-        let dot = text(if selected { "●" } else { "○" })
-            .size(fs::TITLE)
-            .color(if selected { c::ACCENT } else { c::TEXT_3 });
-        col = col.push(
-            button(
-                row![dot, text(format!("{}", i + 1)).size(fs::META).color(c::TEXT_2)]
-                    .spacing(sp::S1)
-                    .align_y(Alignment::Center),
-            )
-            .on_press(Message::SelectSession(s.session_id.clone()))
-            .style(if selected { outline_button } else { ghost_button })
-            .padding([sp::S1, sp::S2])
-            .width(Length::Fill),
+        body = body.push(
+            text("还没有会话")
+                .size(fs::META)
+                .color(c::TEXT_3),
         );
     }
-    // 设置入口固定在轨道底部：不用记快捷键也能找到
-    col = col.push(Space::new().height(Length::Fill));
-    // 固定图标、固定语义：再点一次 toggle 返回，但标签不变（返回由页头/Esc 表达）
-    col = col.push(
+
+    if pending_count > 0 {
+        body = body.push(group_heading("需要你处理", pending_count, c::WARN));
+        for session in ordered.iter().filter(|s| {
+            state
+                .pending_for(&s.session_id)
+                .next()
+                .is_some()
+        }) {
+            body = body.push(session_button(state, session));
+            for pending in state.pending_for(&session.session_id) {
+                body = body.push(
+                    button(
+                        column![
+                            text(truncate(&pending.message, 26))
+                                .size(fs::META)
+                                .color(c::TEXT_1),
+                            text(format!(
+                                "{} · seq {}",
+                                if pending.kind == PendingKind::Permission {
+                                    "待批准"
+                                } else {
+                                    "需要人查看"
+                                },
+                                pending.seq
+                            ))
+                            .size(fs::META)
+                            .color(c::TEXT_3),
+                        ]
+                        .spacing(sp::S1),
+                    )
+                    .on_press(Message::SelectSession(pending.session_id.clone()))
+                    .style(ghost_button)
+                    .padding([sp::S1, sp::S2])
+                    .width(Length::Fill),
+                );
+                if pending.kind == PendingKind::Permission {
+                    if let Some(intent_key) = &pending.intent_key {
+                        body = body.push(
+                            row![
+                                button(text("A 批准").size(fs::META))
+                                    .on_press(Message::DecidePermission {
+                                        session_id: pending.session_id.clone(),
+                                        intent_key: intent_key.clone(),
+                                        action: pending.action.clone(),
+                                        resources: pending.resources.clone(),
+                                        approve: true,
+                                    })
+                                    .style(outline_button)
+                                    .padding([sp::S1, sp::S2]),
+                                button(text("R 拒绝").size(fs::META))
+                                    .on_press(Message::DecidePermission {
+                                        session_id: pending.session_id.clone(),
+                                        intent_key: intent_key.clone(),
+                                        action: pending.action.clone(),
+                                        resources: pending.resources.clone(),
+                                        approve: false,
+                                    })
+                                    .style(danger_button)
+                                    .padding([sp::S1, sp::S2]),
+                            ]
+                            .spacing(sp::S1)
+                            .padding([0.0, sp::S4]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if running_count > 0 {
+        body = body.push(group_heading("运行中", running_count, c::OK));
+        for session in ordered.iter().filter(|s| {
+            state.is_running(&s.session_id)
+                && state.pending_for(&s.session_id).next().is_none()
+        }) {
+            body = body.push(session_button(state, session));
+        }
+    }
+
+    let recent: Vec<&SessionSummary> = ordered
+        .iter()
+        .copied()
+        .filter(|s| {
+            !state.is_running(&s.session_id)
+                && state.pending_for(&s.session_id).next().is_none()
+        })
+        .collect();
+    if !recent.is_empty() {
+        body = body.push(group_heading("最近", recent.len(), c::TEXT_3));
+        for session in recent {
+            body = body.push(session_button(state, session));
+        }
+    }
+
+    // 底部节点迷你列表与设置入口固定在轨道底部。
+    let node_line = if state.cloud.snapshot.mode == "multi" {
+        format!(
+            "节点 · {} · {} 台",
+            state.cloud.snapshot.node,
+            state.cloud.snapshot.nodes.len().max(1)
+        )
+    } else {
+        "节点 · 本机 · 单机".to_owned()
+    };
+    let footer = column![
+        Space::new().height(Length::Fill),
+        text(node_line).size(fs::META).color(c::TEXT_3),
+        Space::new().height(sp::S1),
         button(
-            container(
+            row![
                 text("⚙")
                     .font(iced::Font::with_name("Noto Sans Symbols"))
                     .size(14)
                     .color(c::TEXT_2),
-            )
-            .width(Length::Fill)
-            .center_x(Length::Fill),
+                text("设置").size(fs::SMALL).color(c::TEXT_2),
+            ]
+            .spacing(sp::S2)
+            .align_y(Alignment::Center),
         )
         .on_press(Message::OpenSettings)
         .style(ghost_button)
-        .padding([sp::S1, sp::S2])
+        .padding([sp::S2, sp::S2])
         .width(Length::Fill),
-    );
-    container(col.height(Length::Fill))
-        .width(56)
-        .height(Length::Fill)
-        .padding([sp::S3, sp::S1])
-        .style(rail_style)
-        .into()
+    ]
+    .spacing(sp::S1);
+
+    container(
+        column![
+            scrollable(body.height(Length::Fill)).height(Length::Fill),
+            footer,
+        ]
+        .height(Length::Fill),
+    )
+    .width(248)
+    .height(Length::Fill)
+    .padding([sp::S3, sp::S3])
+    .style(rail_style)
+    .into()
+}
+
+fn group_heading(label: &str, count: usize, color: iced::Color) -> Element<'static, Message> {
+    container(
+        row![
+            text(format!("{label} {count}")).size(fs::META).color(color),
+            Space::new().width(Length::Fill),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([sp::S2, sp::S1])
+    .width(Length::Fill)
+    .into()
+}
+
+fn session_button<'a>(state: &'a State, session: &'a SessionSummary) -> Element<'a, Message> {
+    let selected = state.selected.as_deref() == Some(session.session_id.as_str());
+    let pending = state.pending_for(&session.session_id).next().is_some();
+    let running = state.is_running(&session.session_id);
+    let stopping = state.is_stopping(&session.session_id);
+    let dot_color = if pending {
+        c::WARN
+    } else if stopping || running {
+        c::OK
+    } else if selected {
+        c::ACCENT
+    } else {
+        c::TEXT_3
+    };
+    let status = if stopping {
+        "正在停止…"
+    } else if running {
+        "运行中"
+    } else if pending {
+        "需要你处理"
+    } else {
+        "最近"
+    };
+    let indent = if session.parent.is_some() {
+        sp::S4
+    } else {
+        sp::S2
+    };
+    button(
+        row![
+            text(if selected { "●" } else { "○" })
+                .size(fs::SMALL)
+                .color(dot_color),
+            column![
+                text(truncate(&session.title, 24))
+                    .size(fs::SMALL)
+                    .color(if selected { c::TEXT_1 } else { c::TEXT_2 }),
+                text(status).size(fs::META).color(if pending {
+                    c::WARN
+                } else {
+                    c::TEXT_3
+                }),
+            ]
+            .spacing(0)
+            .width(Length::Fill),
+        ]
+        .spacing(sp::S2)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectSession(session.session_id.clone()))
+    .style(if selected {
+        outline_button
+    } else {
+        ghost_button
+    })
+    .padding([sp::S1, sp::S1])
+    .padding([sp::S1, indent])
+    .width(Length::Fill)
+    .into()
+}
+
+fn ordered_sessions(sessions: &[SessionSummary]) -> Vec<&SessionSummary> {
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    let mut roots: Vec<&SessionSummary> = sessions
+        .iter()
+        .filter(|s| {
+            s.parent
+                .as_deref()
+                .is_none_or(|parent| !sessions.iter().any(|p| p.session_id == parent))
+        })
+        .collect();
+    roots.sort_by_key(|s| std::cmp::Reverse(s.last_seq));
+    for root in roots {
+        push_session_tree(root, sessions, &mut seen, &mut ordered);
+    }
+    // 父会话不在当前列表里的孤儿也要显示出来。
+    for session in sessions {
+        push_session_tree(session, sessions, &mut seen, &mut ordered);
+    }
+    ordered
+}
+
+fn push_session_tree<'a>(
+    session: &'a SessionSummary,
+    all: &'a [SessionSummary],
+    seen: &mut HashSet<&'a str>,
+    ordered: &mut Vec<&'a SessionSummary>,
+) {
+    if !seen.insert(session.session_id.as_str()) {
+        return;
+    }
+    ordered.push(session);
+    let mut children: Vec<&SessionSummary> = all
+        .iter()
+        .filter(|s| s.parent.as_deref() == Some(session.session_id.as_str()))
+        .collect();
+    children.sort_by_key(|s| std::cmp::Reverse(s.last_seq));
+    for child in children {
+        push_session_tree(child, all, seen, ordered);
+    }
 }
 
 fn rail_style(_theme: &iced::Theme) -> container::Style {
@@ -201,37 +445,136 @@ fn rail_style(_theme: &iced::Theme) -> container::Style {
 }
 
 fn main_area(state: &State) -> Element<'_, Message> {
-    let mut col = column![]
-        .spacing(sp::S3)
-        .padding([sp::S5, sp::S6])
-        .max_width(760.0);
-    if state.new_session_open {
-        col = col.push(new_session_inline(state));
+    let mut page = column![].width(Length::Fill).height(Length::Fill);
+    if state.selected.is_some() {
+        page = page.push(session_header(state));
     }
-    if state.selected.is_none() {
-        col = col.push(empty_state(state));
-    } else {
-        for row in &state.timeline {
-            col = col.push(timeline_row(row));
-        }
+
+    let mut content = column![].spacing(sp::S3).max_width(760.0);
+    if state.new_session_open {
+        // 表单出现时不再显示空状态，避免两个首屏动作互相重复。
+        content = content.push(new_session_inline(state));
+    }
+    if state.selected.is_none() && !state.new_session_open {
+        content = content.push(empty_state(state));
+    }
+    for row in &state.timeline {
+        content = content.push(timeline_row(row));
     }
     if let Some(notice) = &state.notice {
-        col = col.push(
+        content = content.push(
             container(text(notice).size(fs::META).color(c::TEXT_2))
                 .padding([sp::S1, sp::S2])
                 .style(card_style),
         );
     }
-    container(
-        container(scrollable(col).height(Length::Fill))
+
+    page.push(
+        container(
+            container(
+                scrollable(content.padding([sp::S5, sp::S6])).height(Length::Fill),
+            )
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(window_style),
+    )
+    .into()
+}
+
+fn session_header(state: &State) -> Element<'_, Message> {
+    let session = state
+        .selected
+        .as_deref()
+        .and_then(|id| state.session(id));
+    let title = session
+        .map(|s| s.title.clone())
+        .or_else(|| state.selected.clone())
+        .unwrap_or_default();
+    let driver = session
+        .and_then(|s| s.driver.clone())
+        .unwrap_or_else(|| {
+            if state.cloud.snapshot.mode == "multi" && !state.cloud.snapshot.node.is_empty() {
+                state.cloud.snapshot.node.clone()
+            } else {
+                "本机".to_owned()
+            }
+        });
+    let epoch = state.selected_epoch();
+    let replica = if state.cloud.snapshot.mode == "multi" {
+        "多机 · 见节点".to_owned()
+    } else {
+        "单机".to_owned()
+    };
+
+    let mut top = row![
+        text(title).size(fs::TITLE).color(c::TEXT_1),
+        chip(format!("{driver} · epoch {epoch}"), c::ACCENT),
+        chip(replica, c::TEXT_3),
+    ]
+    .spacing(sp::S2)
+    .align_y(Alignment::Center);
+    if let Some(reason) = &state.degraded {
+        top = top.push(chip(format!("模型降级 · {reason}"), c::WARN));
+    }
+    if let Some(reason) = &state.external_paused {
+        top = top.push(chip(reason.clone(), c::WARN));
+    }
+    top = top.push(Space::new().width(Length::Fill));
+
+    let stopping = state.stopping();
+    let running = state.running();
+    let can_stop = running && !stopping;
+    let stop_label = if stopping { "正在停止…" } else { "停止 Ctrl+." };
+    top = top.push(
+        button(text(stop_label).size(fs::SMALL))
+            .on_press_maybe(can_stop.then_some(Message::StopTurn))
+            .style(if can_stop {
+                outline_button
+            } else {
+                disabled_button
+            })
+            .padding([sp::S1, sp::S3]),
+    );
+
+    let metrics = format!(
+        "任务总耗时 {} · 模型往返 {} · 工具调用 {}",
+        format_duration(state.metrics.task_duration_ms),
+        state.metrics.model_round_trips,
+        state.metrics.tool_calls,
+    );
+    let content = column![top, text(metrics).size(fs::META).color(c::TEXT_3)]
+        .spacing(sp::S1)
+        .max_width(760.0);
+    container(
+        container(content)
+            .width(Length::Fill)
+            .center_x(Length::Fill),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
-    .style(window_style)
+    .padding([sp::S3, sp::S6])
+    .style(band_style)
     .into()
+}
+
+fn chip(label: String, color: iced::Color) -> Element<'static, Message> {
+    container(text(label).size(fs::META).color(color))
+        .padding([sp::S1, sp::S2])
+        .style(card_style)
+        .into()
+}
+
+fn format_duration(ms: u64) -> String {
+    if ms >= 60_000 {
+        format!("{}m{:02}s", ms / 60_000, (ms % 60_000) / 1_000)
+    } else if ms >= 1_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else {
+        format!("{ms}ms")
+    }
 }
 
 fn window_style(_theme: &iced::Theme) -> container::Style {
@@ -278,13 +621,14 @@ fn empty_state(state: &State) -> Element<'_, Message> {
 
 fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
     match item {
-        TimelineRow::User(t) => row![
-            Space::new().width(Length::Fill),
+        TimelineRow::User(t) => container(
             container(text(t).size(fs::BODY).color(c::TEXT_1))
+                .max_width(560.0)
                 .padding([sp::S2, sp::S3])
-                .style(bubble_style)
-        ]
+                .style(bubble_style),
+        )
         .width(Length::Fill)
+        .align_x(alignment::Horizontal::Right)
         .into(),
         TimelineRow::Agent(t) => text(t).size(fs::BODY).color(c::TEXT_1).into(),
         TimelineRow::Tool {
@@ -292,30 +636,26 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             args,
             result,
             external,
+            error_kind,
             ..
         } => {
             let line = text(format!("· {} {} → {}", name, args, result))
                 .size(fs::SMALL)
                 .font(iced::Font::MONOSPACE)
-                .color(if *external { c::WARN } else { c::TEXT_2 });
-            if *external {
-                container(
-                    row![
-                        text("外部").size(fs::META).color(c::WARN),
-                        line,
-                        Space::new().width(Length::Fill),
-                        button(text("A 批准").size(fs::META))
-                            .on_press(Message::Approve)
-                            .style(outline_button),
-                        button(text("R 拒绝").size(fs::META))
-                            .on_press(Message::Reject)
-                            .style(danger_button),
-                    ]
-                    .spacing(sp::S2)
-                    .align_y(Alignment::Center),
-                )
-                .padding([sp::S2, sp::S3])
-                .style(approval_style)
+                .color(if error_kind.is_some() {
+                    c::WARN
+                } else if *external {
+                    c::WARN
+                } else {
+                    c::TEXT_2
+                });
+            if *external && error_kind.is_none() {
+                row![
+                    text("外部").size(fs::META).color(c::WARN),
+                    line,
+                ]
+                .spacing(sp::S2)
+                .align_y(Alignment::Center)
                 .into()
             } else {
                 line.into()
@@ -328,38 +668,107 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             separator(format!("epoch → {epoch} · 从 seq {seq} 继续"))
         }
         TimelineRow::Permission {
+            seq,
+            session_id,
             status,
             action,
             resource,
+            message,
+            intent_key,
         } => {
-            let mut r = row![
-                text(format!("权限 · {status}"))
+            let pending = status == "待批准" && intent_key.is_some();
+            let mut card = column![
+                row![
+                    text(if pending {
+                        format!("外部操作 · 待批准 · seq {seq}")
+                    } else {
+                        format!("权限 · {status} · seq {seq}")
+                    })
                     .size(fs::META)
                     .color(c::WARN),
+                    Space::new().width(Length::Fill),
+                ]
+                .align_y(Alignment::Center),
+                text(if message.trim().is_empty() {
+                    format!("{action} · {resource}")
+                } else {
+                    message.clone()
+                })
+                .size(fs::SMALL)
+                .color(c::TEXT_1),
                 text(format!("{action} · {resource}"))
-                    .size(fs::SMALL)
-                    .color(c::TEXT_1),
-                Space::new().width(Length::Fill),
+                    .size(fs::META)
+                    .font(iced::Font::MONOSPACE)
+                    .color(c::TEXT_2),
             ]
-            .spacing(sp::S2)
-            .align_y(Alignment::Center);
-            if status == "待批准" {
-                // 文档 15 阶段 G：点「总是允许」把规则持久化，重跑任务即放行
-                r = r.push(
-                    button(text("总是允许").size(fs::META))
-                        .on_press(Message::PermissionAlways {
-                            action: action.clone(),
-                            resource: resource.clone(),
-                        })
-                        .style(outline_button),
+            .spacing(sp::S1);
+            if pending {
+                let key = intent_key.clone().unwrap_or_default();
+                card = card.push(
+                    row![
+                        button(text("批准 A").size(fs::META))
+                            .on_press(Message::DecidePermission {
+                                session_id: session_id.clone(),
+                                intent_key: key.clone(),
+                                action: action.clone(),
+                                resources: vec![resource.clone()],
+                                approve: true,
+                            })
+                            .style(outline_button)
+                            .padding([sp::S1, sp::S2]),
+                        button(text("拒绝 R").size(fs::META))
+                            .on_press(Message::DecidePermission {
+                                session_id: session_id.clone(),
+                                intent_key: key,
+                                action: action.clone(),
+                                resources: vec![resource.clone()],
+                                approve: false,
+                            })
+                            .style(danger_button)
+                            .padding([sp::S1, sp::S2]),
+                        button(text("总是允许").size(fs::META))
+                            .on_press(Message::PermissionAlways {
+                                action: action.clone(),
+                                resource: resource.clone(),
+                            })
+                            .style(ghost_button)
+                            .padding([sp::S1, sp::S2]),
+                    ]
+                    .spacing(sp::S2),
                 );
             }
-            container(r)
+            container(card)
                 .width(Length::Fill)
                 .padding([sp::S2, sp::S3])
                 .style(approval_style)
                 .into()
         }
+        TimelineRow::NeedsHuman {
+            seq,
+            action,
+            resource,
+            message,
+        } => container(
+            column![
+                text(format!("需要你处理 · seq {seq}"))
+                    .size(fs::META)
+                    .color(c::WARN),
+                text(message).size(fs::SMALL).color(c::TEXT_1),
+                text(format!("{action} · {resource}"))
+                    .size(fs::META)
+                    .font(iced::Font::MONOSPACE)
+                    .color(c::TEXT_2),
+                text("无人值守时已暂停这一项；打开会话确认后再继续")
+                    .size(fs::META)
+                    .color(c::TEXT_3),
+            ]
+            .spacing(sp::S1),
+        )
+        .width(Length::Fill)
+        .padding([sp::S2, sp::S3])
+        .style(approval_style)
+        .into(),
+        TimelineRow::Stopped(label) => separator(label.clone()),
         TimelineRow::Todo(items) => {
             let mut col = column![text("待办").size(fs::SMALL).color(c::TEXT_2)].spacing(sp::S1);
             for (status, content) in items {
@@ -418,6 +827,15 @@ fn short_hash(s: &str) -> String {
     s.chars().take(10).collect()
 }
 
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn drawer(state: &State) -> Element<'_, Message> {
     if !state.inspector_open {
         return Space::new().width(0).into();
@@ -474,12 +892,20 @@ fn mention_bar(state: &State) -> Element<'_, Message> {
 }
 
 fn composer(state: &State) -> Element<'_, Message> {
+    if state.selected.is_none() {
+        // 没有会话时不能发送，也不该露出发送/停止按钮；首屏由空状态给出任务入口。
+        return Space::new().height(0).into();
+    }
     let placeholder = if state.slash_hint {
         "/new · /stop · /settings"
     } else {
         "给 agent 下一条指令…（⏎ 发送）"
     };
     let value = state.draft.as_str();
+    let stopping = state.stopping();
+    let running = state.running();
+    let can_stop = running && !stopping;
+    let stop_label = if stopping { "正在停止…" } else { "停止" };
     container(
         row![
             text_input(placeholder, value)
@@ -493,9 +919,13 @@ fn composer(state: &State) -> Element<'_, Message> {
                 .on_press(Message::Submit)
                 .style(primary_button)
                 .padding([sp::S2, sp::S4]),
-            button(text("停止").size(fs::SMALL))
-                .on_press(Message::StopTurn)
-                .style(outline_button)
+            button(text(stop_label).size(fs::SMALL))
+                .on_press_maybe(can_stop.then_some(Message::StopTurn))
+                .style(if can_stop {
+                    outline_button
+                } else {
+                    disabled_button
+                })
                 .padding([sp::S2, sp::S3]),
         ]
         .spacing(sp::S2)
@@ -515,12 +945,47 @@ fn field<'a>(
     secret: bool,
     submit: Option<Message>,
 ) -> Element<'a, Message> {
+    field_impl(label, value, placeholder, on_input, secret, submit, None)
+}
+
+fn field_with_id<'a>(
+    label: &'a str,
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    secret: bool,
+    submit: Option<Message>,
+    id: &'static str,
+) -> Element<'a, Message> {
+    field_impl(
+        label,
+        value,
+        placeholder,
+        on_input,
+        secret,
+        submit,
+        Some(id),
+    )
+}
+
+fn field_impl<'a>(
+    label: &'a str,
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    secret: bool,
+    submit: Option<Message>,
+    id: Option<&'static str>,
+) -> Element<'a, Message> {
     let mut input = text_input(placeholder, value)
         .on_input(on_input)
         .on_submit_maybe(submit)
         .size(fs::BODY)
         .padding([sp::S2, sp::S3])
         .style(field_input);
+    if let Some(id) = id {
+        input = input.id(id);
+    }
     if secret {
         input = input.secure(true);
     }
@@ -568,13 +1033,14 @@ fn new_session_inline(state: &State) -> Element<'_, Message> {
                     .style(ghost_button),
             ]
             .align_y(Alignment::Center),
-            field(
+            field_with_id(
                 "会话标题",
                 &state.new_title,
                 "例如：整理周报",
                 Message::NewTitle,
                 false,
                 Some(Message::CreateSession),
+                "new-session-title",
             ),
             field(
                 "工作目录",

@@ -1,11 +1,16 @@
 //! iced 0.14 程序组装：`State` / `Message` / `update` / `view` + 订阅。
 
+use iced::futures::{SinkExt, Stream};
 use iced::{Font, Size, Subscription, window};
+use std::hash::Hash;
+use std::pin::Pin;
 use std::time::Duration;
 
+use crate::gui::node::NodeHandle;
 use crate::gui::state::{Message, State, update};
 use crate::gui::theme;
 use crate::gui::view::view;
+use crate::node::ops::WaitOutcome;
 
 pub fn run(open_settings: bool) -> iced::Result {
     // 托盘：关闭窗口只隐藏，托盘图标可唤回 / 退出
@@ -62,10 +67,65 @@ fn app_theme(_state: &State) -> iced::Theme {
     theme::theme()
 }
 
-fn app_subscription(_state: &State) -> Subscription<Message> {
+fn app_subscription(state: &State) -> Subscription<Message> {
     Subscription::batch([
-        iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick),
+        // 事件驱动：后台用执行器 `WaitFor { AnyEventAfter }` 等当前会话的新记录。
+        // 1 秒超时只作兜底：其他会话、托盘命令或外部进程可能直接改会话目录，
+        // 这些变化不经过当前会话的等待条件；固定 200ms 轮询已删除。
+        Subscription::run_with(
+            WatchKey {
+                node: state.node.clone(),
+                session: state.selected.clone(),
+            },
+            watch_sessions,
+        ),
         iced::window::close_requests().map(Message::WindowCloseRequested),
         iced::event::listen().map(Message::Event),
     ])
+}
+
+#[derive(Clone, Hash)]
+struct WatchKey {
+    node: NodeHandle,
+    session: Option<String>,
+}
+
+fn watch_sessions(
+    key: &WatchKey,
+) -> Pin<Box<dyn Stream<Item = Message> + Send + 'static>> {
+    let node = key.node.clone();
+    let session = key.session.clone();
+    Box::pin(iced::stream::channel(4, async move |mut sender| loop {
+        let node = node.clone();
+        let session = session.clone();
+        let outcome = tokio::task::spawn_blocking(move || match session {
+            Some(session) => {
+                let seq = node
+                    .sessions()
+                    .into_iter()
+                    .find(|summary| summary.session_id == session)
+                    // SessionSummary 的 last_seq 是“下一个 seq”；AnyEventAfter 要的是
+                    // 最后一条已看到的记录 seq，所以减一。
+                    .map(|summary| summary.last_seq.saturating_sub(1))
+                    .unwrap_or(0);
+                node.wait_for_new_event(&session, seq, Duration::from_secs(1))
+            }
+            // 没有选中会话时只保留 1 秒兜底，让新建/外部写入的会话能被发现。
+            None => {
+                std::thread::sleep(Duration::from_secs(1));
+                WaitOutcome::TimedOut
+            }
+        })
+        .await;
+        match outcome {
+            Ok(WaitOutcome::Changed) => {}
+            // 等待失败不能马上重试：会话可能正被外部删除，或日志暂时不可读。
+            // 退避一秒后仍发一次 Tick，让界面有机会把错误状态反映出来。
+            Ok(WaitOutcome::Failed) | Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            Ok(WaitOutcome::TimedOut) => {}
+        }
+        if sender.send(Message::Tick).await.is_err() {
+            break;
+        }
+    }))
 }

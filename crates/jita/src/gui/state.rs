@@ -6,13 +6,16 @@ use jita_agent::definition::{AgentInfo, AgentRegistry};
 use jita_core::config::{
     CoordinatorSettings, SettingsState, load as load_config, save as save_config,
 };
-use jita_protocol::ProviderSettings;
+use jita_protocol::ops::{Decision, SessionSummary};
+use jita_protocol::{ProviderSettings, TaskMetrics};
+use std::collections::HashSet;
+use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::gui::keys::{KeyMap, Shortcut};
-use crate::gui::node::{NodeHandle, TimelineRow};
-use crate::link::SessionSummary;
+use crate::gui::node::{NodeHandle, StopReport, TimelineRow};
+use crate::node::ops::{PendingHuman, PendingKind};
 use crate::node::default_sessions_dir;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +114,18 @@ pub struct State {
     pub sessions: Vec<SessionSummary>,
     pub selected: Option<String>,
     pub timeline: Vec<TimelineRow>,
+    /// 执行器当前持有子进程的会话（含正在停止的宽限窗口）。
+    pub running_sessions: HashSet<String>,
+    /// 已收到 StopTurn、还在 15 秒宽限窗口里的会话。
+    pub stopping_sessions: HashSet<String>,
+    /// 所有会话里仍待人工处理的项；侧栏「需要你处理」直接消费这份列表。
+    pub pending: Vec<PendingHuman>,
+    /// 当前会话的速度指标，直接取日志里的最后一条快照。
+    pub metrics: TaskMetrics,
+    /// 当前回合的模型降级说明；下一条用户消息自然清掉。
+    pub degraded: Option<String>,
+    /// 当前回合的外部操作暂停说明；恢复/新回合后消失。
+    pub external_paused: Option<String>,
     pub draft: String,
     pub overlay: Overlay,
     /// 设置弹窗的分类
@@ -141,6 +156,8 @@ pub struct State {
     pub slash_hint: bool,
     /// 文档 15 阶段 F：@ 提及补全候选（hidden 不进补全）
     pub mentions: Vec<String>,
+    /// 草稿写盘失败只提示一次，避免每次按键都覆盖 notice。
+    draft_error_notified: bool,
 }
 
 impl State {
@@ -149,12 +166,27 @@ impl State {
         let config_path = jita_protocol::provider_config_path();
         let mut settings = SettingsState::load_default();
         let config_source = source_label(&settings.settings, &config_path);
-        let sessions = crate::node::scan::scan_sessions(&dir).unwrap_or_default();
+        // 会话列表、待人工项与时间线都从同一个执行器读取，避免界面另建一套状态。
+        let node = NodeHandle::new(dir);
+        let sessions = node.sessions();
         let selected = sessions.first().map(|s| s.session_id.clone());
-        let timeline = selected
-            .as_deref()
-            .map(|s| NodeHandle::new(dir.clone()).timeline(s))
+        let projection = selected.as_deref().map(|s| node.projection(s));
+        let timeline = projection
+            .as_ref()
+            .map(|p| p.rows.clone())
             .unwrap_or_default();
+        let metrics = projection.as_ref().map(|p| p.metrics).unwrap_or_default();
+        let degraded = projection.as_ref().and_then(|p| p.degraded.clone());
+        let external_paused = projection
+            .as_ref()
+            .and_then(|p| p.external_paused.clone());
+        let draft = selected
+            .as_deref()
+            .map(|s| load_draft(&node.dir, s))
+            .unwrap_or_default();
+        let pending = node.pending_humans();
+        let running_sessions = node.running_sessions().into_iter().collect();
+        let stopping_sessions = node.stopping_sessions().into_iter().collect();
         settings.status.clear();
         // 文档 15 阶段 H：config.toml 的内联 agents/全局权限/default_agent，
         // 与 CLI（`agent_cli::load`）和运行时（`AgentRuntime`）保持一致。
@@ -183,11 +215,17 @@ impl State {
         }
         let default_agent_id = agent_registry.default_id.clone();
         Self {
-            node: NodeHandle::new(dir),
+            node,
             sessions,
             selected,
             timeline,
-            draft: String::new(),
+            running_sessions,
+            stopping_sessions,
+            pending,
+            metrics,
+            degraded,
+            external_paused,
+            draft,
             overlay: Overlay::None,
             settings_tab: SettingsTab::Provider,
             settings_search: String::new(),
@@ -206,6 +244,7 @@ impl State {
             agent_id: std::env::var("JITA_AGENT").unwrap_or(default_agent_id),
             slash_hint: false,
             mentions: Vec::new(),
+            draft_error_notified: false,
         }
     }
 
@@ -214,7 +253,40 @@ impl State {
     }
 
     pub fn running(&self) -> bool {
-        self.node.running()
+        self.selected
+            .as_deref()
+            .is_some_and(|session| self.running_sessions.contains(session))
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.selected
+            .as_deref()
+            .is_some_and(|session| self.stopping_sessions.contains(session))
+    }
+
+    pub fn is_running(&self, session: &str) -> bool {
+        self.running_sessions.contains(session)
+    }
+
+    pub fn is_stopping(&self, session: &str) -> bool {
+        self.stopping_sessions.contains(session)
+    }
+
+    pub fn session(&self, session: &str) -> Option<&SessionSummary> {
+        self.sessions
+            .iter()
+            .find(|s| s.session_id == session)
+    }
+
+    pub fn session_title(&self, session: &str) -> String {
+        self.session(session)
+            .map(|s| s.title.clone())
+            .unwrap_or_else(|| session.to_owned())
+    }
+
+    /// 当前会话的待人工项；侧栏与时间线使用同一份日志投影。
+    pub fn pending_for(&self, session: &str) -> impl Iterator<Item = &PendingHuman> {
+        self.pending.iter().filter(move |p| p.session_id == session)
     }
 
     pub fn selected_epoch(&self) -> u64 {
@@ -231,11 +303,38 @@ impl State {
 
     pub fn refresh(&mut self) {
         self.sessions = self.node.sessions();
-        if let Some(session) = self.selected.as_deref() {
-            self.timeline = self.node.timeline(session);
+        let selected_exists = self
+            .selected
+            .as_deref()
+            .is_some_and(|id| self.sessions.iter().any(|s| s.session_id == id));
+        if !selected_exists {
+            // 选中的会话被删掉或首次启动没有选中时，落到第一个会话并恢复它的草稿。
+            let next = self.sessions.first().map(|s| s.session_id.clone());
+            if next != self.selected {
+                self.selected = next;
+                self.draft = self
+                    .selected
+                    .as_deref()
+                    .map(|s| load_draft(&self.node.dir, s))
+                    .unwrap_or_default();
+                self.slash_hint = false;
+                self.mentions.clear();
+            }
         }
-        if self.selected.is_none() {
+        self.pending = self.node.pending_humans();
+        self.running_sessions = self.node.running_sessions().into_iter().collect();
+        self.stopping_sessions = self.node.stopping_sessions().into_iter().collect();
+        if let Some(session) = self.selected.clone() {
+            let projection = self.node.projection(&session);
+            self.timeline = projection.rows;
+            self.metrics = projection.metrics;
+            self.degraded = projection.degraded;
+            self.external_paused = projection.external_paused;
+        } else {
             self.timeline.clear();
+            self.metrics = TaskMetrics::default();
+            self.degraded = None;
+            self.external_paused = None;
         }
     }
 }
@@ -260,8 +359,16 @@ pub enum Message {
     WindowCloseRequested(iced::window::Id),
     Event(iced::Event),
     Draft(String),
+    /// Esc 清空输入并删除本机保存的草稿。
+    ClearDraft,
     Submit,
     StopTurn,
+    /// 停止在后台线程完成；15 秒宽限窗口不能阻塞渲染线程。
+    /// 结果携带会话 id，失败时也能清掉「正在停止」标记，不留下假状态。
+    StopDone {
+        session_id: String,
+        result: Result<StopReport, String>,
+    },
     SelectSession(String),
     ToggleInspector,
     OpenNewSession,
@@ -313,6 +420,14 @@ pub enum Message {
     CloudTest,
     CloudDisconnect,
     CloudActionDone(String),
+    /// 时间线/侧栏里的精确批准：只处理这条权限请求对应的 intent_key。
+    DecidePermission {
+        session_id: String,
+        intent_key: String,
+        action: String,
+        resources: Vec<String>,
+        approve: bool,
+    },
     Approve,
     Reject,
     Noop,
@@ -321,7 +436,8 @@ pub enum Message {
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Tick => {
-            // 托盘命令（显示窗口 / 退出）：每 200ms 轮询一次，够用且不引入额外依赖
+            // 托盘命令（显示窗口 / 退出）：订阅刷新或 1 秒兜底时顺带检查；
+            // 托盘仍是 std mpsc，不额外引入运行时通道。
             if let Some(cmd) = state
                 .tray_rx
                 .as_ref()
@@ -332,15 +448,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     crate::gui::tray::TrayCommand::Quit => iced::exit(),
                 };
             }
-            let exited = state.node.poll_exited();
-            let before = state.timeline.len();
-            let sessions_before = state.sessions.len();
             state.refresh();
-            if exited {
-                state.notice = Some("任务已结束".into());
-                // 会话状态由日志决定，无需额外写状态
-            }
-            let _ = (before, sessions_before);
             // 设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新一次 coordinator 状态
             if state.overlay == Overlay::Settings
                 && !state.cloud.busy
@@ -359,7 +467,13 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::Draft(text) => {
             state.slash_hint = text.starts_with('/');
             state.draft = text.clone();
-            state.mentions = mention_candidates(state, &text);
+            let mentions = mention_candidates(state, &text);
+            state.mentions = mentions;
+            save_current_draft(state);
+            Task::none()
+        }
+        Message::ClearDraft => {
+            clear_draft(state);
             Task::none()
         }
         Message::PickMention(name) => {
@@ -369,6 +483,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.draft.push(' ');
             }
             state.mentions.clear();
+            save_current_draft(state);
             Task::none()
         }
         Message::PermissionAlways { action, resource } => {
@@ -390,21 +505,29 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Submit => submit(state),
-        Message::StopTurn => {
-            if state.running() {
-                state.node.stop();
-                state.notice = Some("已请求停止 · 当前步骤结束后退出".into());
-                state.refresh();
-            } else {
-                state.notice = Some("当前没有在跑的任务".into());
+        Message::StopTurn => stop_turn(state),
+        Message::StopDone {
+            session_id,
+            result,
+        } => {
+            // 不论成功失败都退出「正在停止」；失败时继续显示假停止状态会误导人。
+            state.stopping_sessions.remove(&session_id);
+            match result {
+                Ok(report) => {
+                    state.notice = Some(if report.forced {
+                        "已强制停止（15 秒内未退出）".into()
+                    } else if report.had_active_turn {
+                        "已停止".into()
+                    } else {
+                        "当前没有运行回合".into()
+                    });
+                }
+                Err(error) => state.notice = Some(format!("停止失败：{error}")),
             }
-            Task::none()
-        }
-        Message::SelectSession(id) => {
-            state.selected = Some(id);
             state.refresh();
             Task::none()
         }
+        Message::SelectSession(id) => select_session(state, id),
         Message::ToggleInspector => {
             state.inspector_open = !state.inspector_open;
             Task::none()
@@ -414,7 +537,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.new_title = format!("任务 {n}");
             state.new_workspace = default_workspace(&state.new_title).display().to_string();
             state.new_session_open = true;
-            Task::none()
+            state.overlay = Overlay::None;
+            // 键盘优先：表单一出现，标题框就有焦点，直接输入 + 回车即可创建。
+            iced::widget::operation::focus("new-session-title")
         }
         Message::NewTitle(text) => {
             let ws = default_workspace(&text);
@@ -698,13 +823,217 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             // 关闭窗口 = 隐藏到托盘；真正退出走托盘菜单「退出」
             iced::window::set_mode(id, iced::window::Mode::Hidden)
         }
-        Message::Approve | Message::Reject => {
-            // 外部操作卡片：脚本模式不产生外部步骤，保留快捷键位置（后续接入）
-            state.notice = Some("当前没有待批准的外部操作".into());
-            Task::none()
-        }
+        Message::DecidePermission {
+            session_id,
+            intent_key,
+            action,
+            resources,
+            approve,
+        } => decide_one(state, &session_id, &intent_key, action, resources, approve),
+        Message::Approve => decide(state, true),
+        Message::Reject => decide(state, false),
         Message::Noop => Task::none(),
     }
+}
+
+/// 停止走执行器 `StopTurn`：先 SIGINT，15 秒不退才强杀。
+/// 宽限窗口放在后台线程里等，界面立刻显示「正在停止」，不冻结渲染。
+fn stop_turn(state: &mut State) -> Task<Message> {
+    let Some(session) = state.selected.clone() else {
+        state.notice = Some("先选择一个会话".into());
+        return Task::none();
+    };
+    if state.stopping_sessions.contains(&session) {
+        state.notice = Some("正在停止（当前步骤完成后停）".into());
+        return Task::none();
+    }
+    state.stopping_sessions.insert(session.clone());
+    state.notice = Some("正在停止（当前步骤完成后停）".into());
+    let node = state.node.clone();
+    Task::perform(
+        async move {
+            let target = session.clone();
+            match tokio::task::spawn_blocking(move || node.stop_session(&target)).await {
+                Ok(result) => (session, result.map_err(|e| e.to_string())),
+                Err(e) => (session, Err(format!("停止任务未能执行：{e}"))),
+            }
+        },
+        |(session_id, result)| Message::StopDone { session_id, result },
+    )
+}
+
+fn select_session(state: &mut State, session: String) -> Task<Message> {
+    if state.selected.as_deref() != Some(session.as_str()) {
+        state.selected = Some(session.clone());
+        // 每个会话的未发送文字按会话恢复；输入时已实时写盘。
+        state.draft = load_draft(&state.node.dir, &session);
+        state.slash_hint = false;
+        state.mentions.clear();
+        state.draft_error_notified = false;
+    }
+    state.refresh();
+    Task::none()
+}
+
+/// 批准/拒绝只走执行器 `Decide`：规则持久化、日志记录与幂等都在那里。
+/// 优先处理当前会话；当前会话没有可批准项时，落到全局第一项并切过去。
+fn decide(state: &mut State, approve: bool) -> Task<Message> {
+    let selected = state.selected.clone();
+    let mut target = None;
+    if let Some(session) = selected.as_deref() {
+        target = state
+            .pending
+            .iter()
+            .find(|p| {
+                p.session_id == session
+                    && p.kind == PendingKind::Permission
+                    && p.intent_key.is_some()
+            })
+            .cloned();
+        if target.is_none() && state.pending.iter().any(|p| p.session_id == session) {
+            state.notice =
+                Some("当前会话只有需要人工查看的项；时间线里没有可批准的权限请求".into());
+            return Task::none();
+        }
+    }
+    if target.is_none() {
+        target = state
+            .pending
+            .iter()
+            .find(|p| p.kind == PendingKind::Permission && p.intent_key.is_some())
+            .cloned();
+    }
+    let Some(target) = target else {
+        state.notice = Some("当前没有待批准的外部操作".into());
+        return Task::none();
+    };
+    let session = target.session_id.clone();
+    if state.selected.as_deref() != Some(session.as_str()) {
+        state.selected = Some(session.clone());
+        state.draft = load_draft(&state.node.dir, &session);
+        state.slash_hint = false;
+        state.mentions.clear();
+    }
+    let key = target.intent_key.clone().unwrap_or_default();
+    decide_one(
+        state,
+        &session,
+        &key,
+        target.action.clone(),
+        target.resources.clone(),
+        approve,
+    )
+}
+
+/// 精确决定一条权限请求。`Decide` 若因回合仍在运行返回 Invalid，
+/// 必须把原因显示成一行说明，不能静默吞掉。
+fn decide_one(
+    state: &mut State,
+    session: &str,
+    key: &str,
+    action: String,
+    resources: Vec<String>,
+    approve: bool,
+) -> Task<Message> {
+    if state.selected.as_deref() != Some(session) {
+        state.selected = Some(session.to_owned());
+        state.draft = load_draft(&state.node.dir, session);
+        state.slash_hint = false;
+        state.mentions.clear();
+        state.draft_error_notified = false;
+    }
+    let resource_label = if resources.is_empty() {
+        "*".to_owned()
+    } else {
+        resources.join(",")
+    };
+    let decision = if approve {
+        Decision::Approve
+    } else {
+        Decision::Reject
+    };
+    match state.node.decide(session, key, decision) {
+        Ok(_) => {
+            state.notice = Some(format!(
+                "{} {} {resources}",
+                if approve { "已批准" } else { "已拒绝" },
+                action,
+                resources = resource_label,
+            ))
+        }
+        Err(error) => {
+            let error = error.to_string();
+            state.notice = Some(if error.contains("回合") || error.contains("正在停止") {
+                format!(
+                    "未{}：{error} · 等当前这一步结束后再试",
+                    if approve { "批准" } else { "拒绝" }
+                )
+            } else {
+                format!(
+                    "{}失败：{error}",
+                    if approve { "批准" } else { "拒绝" }
+                )
+            });
+        }
+    }
+    state.refresh();
+    Task::none()
+}
+
+/// 草稿和会话日志放在同一个节点目录，按会话 id 一一对应。
+fn draft_path(dir: &std::path::Path, session: &str) -> PathBuf {
+    dir.join(format!("{session}.draft"))
+}
+
+fn load_draft(dir: &std::path::Path, session: &str) -> String {
+    std::fs::read_to_string(draft_path(dir, session)).unwrap_or_default()
+}
+
+/// 空文本表示没有草稿：删文件，避免重启后恢复一条已发送的内容。
+fn save_draft_file(dir: &std::path::Path, session: &str, text: &str) -> io::Result<()> {
+    let path = draft_path(dir, session);
+    if text.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension("draft.tmp");
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, &path)
+}
+
+fn save_current_draft(state: &mut State) {
+    let Some(session) = state.selected.clone() else {
+        return;
+    };
+    let dir = state.node.dir.clone();
+    let text = state.draft.clone();
+    match save_draft_file(&dir, &session, &text) {
+        Ok(()) => state.draft_error_notified = false,
+        Err(e) if !state.draft_error_notified => {
+            state.notice = Some(format!("草稿保存失败：{e}"));
+            state.draft_error_notified = true;
+        }
+        Err(_) => {}
+    }
+}
+
+fn clear_draft(state: &mut State) {
+    state.draft.clear();
+    state.slash_hint = false;
+    state.mentions.clear();
+    if let Some(session) = state.selected.clone() {
+        let dir = state.node.dir.clone();
+        if let Err(e) = save_draft_file(&dir, &session, "") {
+            state.notice = Some(format!("删除草稿失败：{e}"));
+        }
+    }
+    state.draft_error_notified = false;
 }
 
 /// 走子进程跑 `jita cloud status`，复用同一份部署/状态代码且不阻塞渲染线程。
@@ -855,7 +1184,8 @@ fn run_action(state: &mut State, action: &str, digit: Option<usize>) -> Task<Mes
             } else if state.new_session_open {
                 state.new_session_open = false;
             } else {
-                state.draft.clear();
+                // 走消息路径，确保本机草稿文件一起删除。
+                return update(state, Message::ClearDraft);
             }
             Task::none()
         }
@@ -955,7 +1285,7 @@ fn submit(state: &mut State) -> Task<Message> {
         let mut parts = rest.splitn(2, char::is_whitespace);
         let name = parts.next().unwrap_or("").trim().to_owned();
         let arguments = parts.next().unwrap_or("").trim().to_owned();
-        state.draft.clear();
+        clear_draft(state);
         match name.as_str() {
             "new" | "n" => return update(state, Message::OpenNewSession),
             "stop" | "s" => return update(state, Message::StopTurn),
@@ -1033,8 +1363,7 @@ fn submit(state: &mut State) -> Task<Message> {
         command_model.as_deref(),
     ) {
         Ok(()) => {
-            state.draft.clear();
-            state.slash_hint = false;
+            clear_draft(state);
             state.notice = Some(if provider {
                 "任务已下发 · 真实模型".into()
             } else {
@@ -1042,8 +1371,19 @@ fn submit(state: &mut State) -> Task<Message> {
             });
             // 立刻给一次刷新，让用户消息尽快出现
             state.refresh();
+            // 发送后把焦点留在输入框，可以继续用键盘操作。
+            return iced::widget::operation::focus("composer");
         }
-        Err(e) => state.notice = Some(format!("启动失败：{e}")),
+        Err(e) => {
+            let reason = e.to_string();
+            // 执行器不排队：回合仍在跑时直接拒绝。把 Invalid 变成一行说明，
+            // 不吞掉，也不让界面假装消息已发出。
+            state.notice = Some(if reason.contains("回合") || reason.contains("正在停止") {
+                format!("未发送：{reason} · 等当前这一步结束后再试")
+            } else {
+                format!("未发送：{reason}")
+            });
+        }
     }
     Task::none()
 }
@@ -1067,9 +1407,11 @@ fn create_session(state: &mut State) -> Task<Message> {
             state.selected = Some(session.session_id);
             state.overlay = Overlay::None;
             state.new_session_open = false;
-            state.draft.clear();
+            clear_draft(state);
             state.notice = Some(format!("已新建「{title}」· 在下方输入任务并回车"));
             state.refresh();
+            // 基线：创建成功后焦点直接进入 composer，不用再点鼠标。
+            return iced::widget::operation::focus("composer");
         }
         Err(e) => state.notice = Some(format!("新建会话失败：{e}")),
     }
