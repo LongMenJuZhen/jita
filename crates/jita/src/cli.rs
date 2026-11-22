@@ -48,6 +48,29 @@ pub enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
+    /// 面向 agent 的 MCP stdio 服务（文档 00 第三节）
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
+    },
+    /// 直接执行一条 OperationRequest JSON（脚本 / 验收用）
+    Op {
+        /// 完整 OperationRequest JSON（含 request_id、actor、op）
+        request: String,
+        /// 会话目录（默认 $HOME/jita/sessions）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum McpCommand {
+    /// 在 stdin/stdout 上提供 MCP 工具服务
+    Serve {
+        /// 会话目录（默认 $HOME/jita/sessions）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

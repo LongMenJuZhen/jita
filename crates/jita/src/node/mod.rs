@@ -2,6 +2,8 @@
 //! 本机扫描。单机模式下节点就是本机（`local`），会话数据在本地目录。
 
 pub mod daemon;
+pub mod mcp;
+pub mod ops;
 pub mod scan;
 
 /// 本机节点名：单机部署形态下 driver / 热备都是这一台（docs/01「部署形态」）。

@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use jita::cli::{Cli, Command};
+use jita::cli::{Cli, Command, McpCommand};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -30,6 +30,23 @@ fn main() -> Result<()> {
         Some(Command::Dev { command: dev }) => jita::dev::run(dev),
         Some(Command::Cloud { command }) => jita::cloud::cli::run(command),
         Some(Command::Agent { command }) => jita::agent_cli::run(command),
+        Some(Command::Mcp {
+            command: McpCommand::Serve { dir },
+        }) => {
+            let dir = dir.unwrap_or_else(jita::node::default_sessions_dir);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(jita::node::mcp::serve(dir))
+        }
+        Some(Command::Op { request, dir }) => {
+            let dir = dir.unwrap_or_else(jita::node::default_sessions_dir);
+            let request: jita_protocol::ops::OperationRequest = serde_json::from_str(&request)?;
+            let executor = jita::node::ops::OpExecutor::new(dir);
+            let result = executor.execute(request);
+            println!("{}", serde_json::to_string(&result)?);
+            Ok(())
+        }
         None => run_gui(cli),
     }
 }

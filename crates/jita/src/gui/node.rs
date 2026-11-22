@@ -1,15 +1,23 @@
 //! 节点通路：UI 不持有 agent 状态，只扫描会话目录、重放日志、起停子进程。
 //! 日志是唯一真相（文档 13 原则 1）。
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use jita_core::log_path;
 use jita_core::session_log;
 use jita_protocol::RecordKind;
+use jita_protocol::ops::{
+    Actor, OpError, OpOutput, Operation, OperationRequest, OperationResult,
+    SessionSummary as OpSessionSummary,
+};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::link::SessionSummary;
+use crate::node::ops::{OpExecutor, SendOptions};
 use crate::node::scan::scan_sessions;
+
+static GUI_REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 时间线里的一行：直接由日志记录投影而来。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,17 +55,26 @@ pub enum TimelineRow {
 
 pub struct NodeHandle {
     pub dir: PathBuf,
-    pub child: Option<Child>,
-    pub running_session: Option<String>,
+    executor: Arc<OpExecutor>,
+    /// GUI 自己启动的会话；停止只作用于它，不误伤 MCP / daemon 的回合。
+    active_session: Option<String>,
+    /// 上一次 Tick 是否看到回合在跑；用于把「运行 → 空闲」转成一次结束通知。
+    was_running: bool,
 }
 
 impl NodeHandle {
     pub fn new(dir: PathBuf) -> Self {
         Self {
+            executor: Arc::new(OpExecutor::new(&dir)),
             dir,
-            child: None,
-            running_session: None,
+            active_session: None,
+            was_running: false,
         }
+    }
+
+    /// GUI 只构造操作请求；执行语义统一在 [`OpExecutor`]。
+    pub fn execute(&self, request: OperationRequest) -> OperationResult {
+        self.executor.execute(request)
     }
 
     pub fn sessions(&self) -> Vec<SessionSummary> {
@@ -188,13 +205,35 @@ impl NodeHandle {
         rows
     }
 
-    /// 起一个 `jita dev agent-run` 子进程跑会话（脚本模式或真实模型），不阻塞 UI。
-    /// 用户任务经 `JITA_PROVIDER_PROMPT` 进入日志的 UserMessage（GDK kickoff），
-    /// 界面随后只重放日志，不自己造状态。
+    /// 通过唯一执行器新建会话；会话目录、`.workspace` 种子和父会话元数据
+    /// 都由执行器按统一约定写入。
+    pub fn create_session(
+        &self,
+        title: &str,
+        workspace: &std::path::Path,
+        agent: Option<&str>,
+    ) -> Result<OpSessionSummary> {
+        let request = OperationRequest {
+            request_id: next_request_id("gui-create"),
+            actor: Actor::Human,
+            op: Operation::CreateSession {
+                title: title.to_owned(),
+                workspace: workspace.display().to_string(),
+                parent: None,
+                agent: agent.map(str::to_owned),
+            },
+        };
+        match self.execute(request) {
+            OperationResult::Ok(OpOutput::SessionCreated { session }) => Ok(session),
+            OperationResult::Ok(other) => Err(anyhow!("新建会话返回了意外结果: {other:?}")),
+            OperationResult::Err(e) => Err(anyhow!(describe_op_error(&e))),
+        }
+    }
+
+    /// 通过执行器启动（或续跑）一个回合；子进程由执行器持有，不阻塞 UI。
     pub fn start(
         &mut self,
         session: &str,
-        workspace: &std::path::Path,
         steps: usize,
         provider: bool,
         task: &str,
@@ -202,61 +241,98 @@ impl NodeHandle {
         // 文档 15 阶段 Q：命令级 `model` 覆盖（opencode switchModel）。
         model_override: Option<&str>,
     ) -> Result<()> {
-        self.stop();
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::create_dir_all(workspace)?;
-        let exe = std::env::current_exe()?;
-        let mut cmd = Command::new(exe);
-        cmd.args([
-            "dev",
-            "agent-run",
-            "--session",
-            session,
-            "--dir",
-            self.dir.to_str().unwrap_or_default(),
-            "--workspace",
-            workspace.to_str().unwrap_or_default(),
-            "--steps",
-            &steps.to_string(),
-            "--step-delay-ms",
-            "180",
-        ])
-        .env("JITA_PROVIDER_PROMPT", task)
-        .env("JITA_AGENT", agent_id)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-        if let Some(m) = model_override {
-            cmd.env("JITA_PROVIDER_MODEL", m);
+        let options = SendOptions {
+            steps,
+            step_delay_ms: 180,
+            provider,
+            agent: Some(agent_id.to_owned()),
+            model_override: model_override.map(str::to_owned),
+            ..SendOptions::default()
+        };
+        let request = OperationRequest {
+            request_id: next_request_id("gui-send"),
+            actor: Actor::Human,
+            op: Operation::SendMessage {
+                session_id: session.to_owned(),
+                text: task.to_owned(),
+            },
+        };
+        match self.executor.execute_with_options(request, &options) {
+            OperationResult::Ok(OpOutput::MessageAccepted { .. }) => {
+                self.active_session = Some(session.to_owned());
+                self.was_running = true;
+                Ok(())
+            }
+            OperationResult::Ok(other) => Err(anyhow!("发送消息返回了意外结果: {other:?}")),
+            OperationResult::Err(e) => Err(anyhow!(describe_op_error(&e))),
         }
-        if provider {
-            cmd.arg("--provider");
-        }
-        self.child = Some(cmd.spawn()?);
-        self.running_session = Some(session.to_owned());
-        Ok(())
     }
 
-    /// Ctrl+. 停止：kill 子进程；日志已提交的步骤不重复。
-    pub fn stop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
+    /// Ctrl+. 停止：后台请求执行器语义化停止（SIGINT → 15 秒 → SIGKILL），
+    /// 不阻塞界面。日志已提交的步骤不会重复。
+    pub fn stop(&self) {
+        let Some(session_id) = self.active_session.clone() else {
+            return;
+        };
+        let executor = self.executor.clone();
+        let request_id = next_request_id("gui-stop");
+        let spawn = std::thread::Builder::new()
+            .name("jita-gui-stop".into())
+            .spawn(move || {
+                let request = OperationRequest {
+                    request_id,
+                    actor: Actor::Human,
+                    op: Operation::StopTurn { session_id },
+                };
+                if let OperationResult::Err(e) = executor.execute(request) {
+                    eprintln!("jita gui: 停止回合失败: {}", describe_op_error(&e));
+                }
+            });
+        if let Err(e) = spawn {
+            eprintln!("jita gui: 启动停止线程失败: {e}");
         }
-        self.child = None;
-        self.running_session = None;
+    }
+
+    pub fn running(&self) -> bool {
+        self.active_session
+            .as_deref()
+            .is_some_and(|id| self.executor.is_running(id))
+    }
+
+    pub fn running_session(&self) -> Option<String> {
+        self.active_session.clone()
     }
 
     /// 子进程是否已退出（Tick 时调用）。
     pub fn poll_exited(&mut self) -> bool {
-        let done = match self.child.as_mut() {
-            Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-            None => false,
-        };
+        let running = self.running();
+        let done = self.was_running && !running;
+        self.was_running = running;
         if done {
-            self.child = None;
-            self.running_session = None;
+            self.active_session = None;
         }
         done
+    }
+}
+
+fn next_request_id(prefix: &str) -> String {
+    let seq = GUI_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "{prefix}-{}-{}-{seq}",
+        std::process::id(),
+        jita_core::session_log::now_ms()
+    )
+}
+
+fn describe_op_error(error: &OpError) -> String {
+    match error {
+        OpError::Timeout { waited_ms } => format!("操作超时（等待 {waited_ms} ms）"),
+        OpError::Denied { reason } => format!("操作被拒绝：{reason}"),
+        OpError::NeedsHuman { what } => format!("需要人批准：{what}"),
+        OpError::Unreachable { what } => format!("不可达：{what}"),
+        OpError::NotFound { what } => format!("未找到：{what}"),
+        OpError::Invalid { reason } => format!("无效操作：{reason}"),
+        OpError::Duplicate { request_id } => format!("重复请求：{request_id}"),
     }
 }
 

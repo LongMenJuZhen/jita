@@ -38,6 +38,8 @@ tiny_http = "0.12"
 rustls = { workspace = true }
 # 快捷键覆盖配置（gui::keys，文档 14）
 toml = { workspace = true }
+# MCP stdio server（GUI/无头构建共用；transport-io 只依赖 tokio io）
+rmcp = { workspace = true, features = ["transport-io"] }
 
 [dev-dependencies]
 jita-protocol = { workspace = true }

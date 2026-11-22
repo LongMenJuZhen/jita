@@ -3427,6 +3427,7 @@ dependencies = [
  "jita-protocol",
  "jita-session",
  "ksni",
+ "rmcp",
  "rustls",
  "serde",
  "serde_json",
