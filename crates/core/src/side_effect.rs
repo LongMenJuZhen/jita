@@ -34,6 +34,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::coordinator::{LeasePhase, LeaseStatus, LeaseStatusHandle};
 use crate::recovery::{RedoDecision, decide};
 use crate::session_log::SessionLog;
 
@@ -68,6 +69,9 @@ impl GateReply {
     fn err(msg: impl Into<String>) -> Self {
         Self { ok: false, seq: None, error: Some(msg.into()) }
     }
+    fn paused(pause: &GatePause) -> Self {
+        Self::err(pause.to_json().to_string())
+    }
 }
 
 /// 当前 driver 视角的租约状态（文档 02「两道保险」+「副本确认」）。
@@ -77,12 +81,155 @@ pub struct LeaseView {
     pub is_driver: bool,
     /// 至少一个热备已确认收到当前 seq
     pub replica_acked: bool,
+    /// coordinator 侧判断是否可以执行外部副作用（文档 13 第 6 节降级表）。
+    pub external_allowed: bool,
+    pub note: String,
 }
 
 impl LeaseView {
     pub fn new(epoch: Epoch) -> Self {
-        Self { epoch, is_driver: true, replica_acked: true }
+        Self {
+            epoch,
+            is_driver: true,
+            replica_acked: true,
+            external_allowed: true,
+            note: "单机 · 本地仲裁".into(),
+        }
     }
+
+    /// 从 `DriverLease` 的本地状态派生只读视图；热路径不联网。
+    pub fn from_status(status: &LeaseStatus) -> Self {
+        Self {
+            epoch: status.epoch,
+            is_driver: !matches!(status.phase, LeasePhase::Rejected | LeasePhase::Forked),
+            // 副本确认由闸门自己的 require_replica_ack 策略决定；
+            // coordinator 的降级表只负责 external_allowed。
+            replica_acked: true,
+            external_allowed: status.external_allowed,
+            note: status.note.clone(),
+        }
+    }
+}
+
+/// 外部副作用被拦下的结构化原因。`external_paused` 表示租约不可用但
+/// 操作可以稍后重试；另外两种是租约本身失效，不能继续写。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GatePause {
+    LeaseInvalid(String),
+    ReplicaNotAcked,
+    ExternalPaused(String),
+}
+
+impl GatePause {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            GatePause::LeaseInvalid(_) => "lease_invalid",
+            GatePause::ReplicaNotAcked => "replica_not_acked",
+            GatePause::ExternalPaused(_) => "external_paused",
+        }
+    }
+
+    pub fn reason(&self) -> String {
+        match self {
+            GatePause::LeaseInvalid(reason)
+            | GatePause::ExternalPaused(reason) => reason.clone(),
+            GatePause::ReplicaNotAcked => "没有热备确认当前 seq，拒绝执行外部副作用".into(),
+        }
+    }
+
+    /// 给 agent / 包装脚本的机器可读结果（文档 00「返回结构化结果」）。
+    pub fn to_json(&self) -> Value {
+        json!({
+            "error": {
+                "kind": self.kind(),
+                "reason": self.reason(),
+            }
+        })
+    }
+}
+
+/// 外部副作用闸门的租约来源：要么是直接构造的测试/本地视图，要么来自
+/// 正在续约的 `DriverLease`。两种来源都只读，不在热路径联网。
+#[derive(Clone)]
+pub struct LeaseGuard {
+    view: Arc<Mutex<LeaseView>>,
+    status: Option<LeaseStatusHandle>,
+    require_replica_ack: bool,
+}
+
+impl LeaseGuard {
+    pub fn from_shared(view: Arc<Mutex<LeaseView>>, require_replica_ack: bool) -> Self {
+        Self {
+            view,
+            status: None,
+            require_replica_ack,
+        }
+    }
+
+    pub fn from_view(view: LeaseView, require_replica_ack: bool) -> Self {
+        Self::from_shared(Arc::new(Mutex::new(view)), require_replica_ack)
+    }
+
+    pub fn from_driver(lease: &crate::coordinator::DriverLease, require_replica_ack: bool) -> Self {
+        let status = lease.status_handle();
+        let epoch = status.status().epoch;
+        Self {
+            view: Arc::new(Mutex::new(LeaseView::new(epoch))),
+            status: Some(status),
+            require_replica_ack,
+        }
+    }
+
+    pub fn local(epoch: Epoch) -> Self {
+        Self::from_view(LeaseView::new(epoch), false)
+    }
+
+    /// 当前状态快照；状态不可读时按「暂停外部操作」返回，避免误放行。
+    pub fn snapshot(&self) -> LeaseView {
+        if let Some(status) = &self.status {
+            return LeaseView::from_status(&status.status());
+        }
+        self.view
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_else(|_| LeaseView {
+                epoch: 0,
+                is_driver: false,
+                replica_acked: false,
+                external_allowed: false,
+                note: "租约状态不可读，外部操作暂停".into(),
+            })
+    }
+
+    pub fn check(&self, lease_epoch: Epoch) -> Result<(), GatePause> {
+        check_lease(&self.snapshot(), self.require_replica_ack, lease_epoch)
+    }
+}
+
+/// 闸门核心判断：epoch / driver / 副本确认 / coordinator 降级。
+pub fn check_lease(
+    lease: &LeaseView,
+    require_replica_ack: bool,
+    lease_epoch: Epoch,
+) -> Result<(), GatePause> {
+    if !lease.is_driver || lease.epoch != lease_epoch {
+        return Err(GatePause::LeaseInvalid(format!(
+            "租约无效：期望 epoch {} 且仍是 driver",
+            lease.epoch
+        )));
+    }
+    if !lease.external_allowed {
+        let reason = if lease.note.is_empty() {
+            "coordinator 不可达，外部操作暂停".to_owned()
+        } else {
+            lease.note.clone()
+        };
+        return Err(GatePause::ExternalPaused(reason));
+    }
+    if require_replica_ack && !lease.replica_acked {
+        return Err(GatePause::ReplicaNotAcked);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- gate 服务端
@@ -92,9 +239,7 @@ pub struct SideEffectGate {
     pub socket_path: PathBuf,
     pub session_id: String,
     pub log: Arc<Mutex<SessionLog>>,
-    pub lease: Arc<Mutex<LeaseView>>,
-    /// 执行外部副作用前是否要求至少一个热备确认（文档 02）
-    pub require_replica_ack: bool,
+    pub lease: LeaseGuard,
 }
 
 pub struct GateServer {
@@ -166,17 +311,11 @@ impl SideEffectGate {
                 idempotency_key,
                 lease_epoch,
             } => {
-                // 1) 租约校验：无效就报错（文档 02「阻塞等待，或者报错」）
-                {
-                    let lease = self.lease.lock().unwrap();
-                    if !lease.is_driver || lease.epoch != lease_epoch {
-                        return GateReply::err(format!(
-                            "租约无效：期望 epoch {} 且仍是 driver", lease.epoch
-                        ));
-                    }
-                    if self.require_replica_ack && !lease.replica_acked {
-                        return GateReply::err("没有热备确认当前 seq，拒绝执行外部副作用");
-                    }
+                // 1) 租约校验：无效就报错（文档 02「阻塞等待，或者报错」）。
+                // coordinator 降级时返回结构化 external_paused，且不写意图/完成，
+                // 操作保持可重试。
+                if let Err(pause) = self.lease.check(lease_epoch) {
+                    return GateReply::paused(&pause);
                 }
                 // 2) 写意图记录（幂等键 + 命令）
                 let mut log = self.log.lock().unwrap();

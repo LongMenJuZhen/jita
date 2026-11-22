@@ -41,8 +41,10 @@ use jita_agent::hooks::HookEvent;
 use jita_core::browser::{BrowserManager, DEFAULT_POOL_KEY};
 use jita_core::checkpoint::Checkpointer;
 use jita_core::container::ContainerSession;
+use jita_core::coordinator::DriverLease;
 use jita_core::recovery;
 use jita_core::session_log::{self, SessionLog};
+use jita_core::side_effect::LeaseGuard;
 
 /// GDK 的 `MachineSession`：会话状态完全来自日志重放。
 pub struct HarnessSession {
@@ -81,6 +83,8 @@ pub struct HarnessRuntime {
     pub browser: Option<BrowserManager>,
     /// 文档 15：agent 定义、权限、工具、skills 的运行时
     pub agent: Arc<AgentRuntime>,
+    /// 文档 02/13：外部副作用闸门读取的租约（单机本地 / coordinator 降级）。
+    pub external_lease: LeaseGuard,
 }
 
 #[async_trait]
@@ -388,19 +392,11 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                 action = "external_directory".to_owned();
                 resource = dir;
             }
-            // 文档 15 阶段 P：Unattended（无人值守）规则——CI/automation 等无人
-            // 可批准的场景，用环境变量注入规则让 ask 不挂住（对齐 opencode
-            // `Unattended`）。allow=放行全部，deny=无人可批准→拒绝。
+            // 文档 15 阶段 P：环境变量存在即表示「无人可批准」，值不再具有
+            // allow=全局放行 / deny=拒绝 的差别；仍是 ask 的操作统一 needs_human，
+            // 用户持久化的 always allow 已在 gate 里生效，不受影响。
             let unattended: Option<jita_agent::permission::Ruleset> =
-                std::env::var("JITA_PERMISSION_UNATTENDED")
-                    .ok()
-                    .and_then(|v| match v.as_str() {
-                        "allow" => Some(vec![jita_agent::permission::PermissionRule::new(
-                            "*", "*", jita_agent::permission::PermissionEffect::Allow,
-                        )]),
-                        "deny" => Some(Vec::new()),
-                        _ => None,
-                    });
+                jita_agent::permission::PermissionGate::unattended_requested().then(Vec::new);
             let gate = self.runtime.agent.permission_gate.lock().unwrap();
             // 结构化拒绝（对齐 opencode BlockedError.rules/reason），供日志重放。
             let blocked = gate
@@ -467,6 +463,92 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
                     .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
                     return Err(ErrorData::internal_error(
                         format!("等待用户批准：{} {}", req.action, req.resources.join(",")),
+                        None,
+                    ));
+                }
+                jita_agent::Decision::NeedsHuman(req) => {
+                    // 无人值守：属于必须由人批准的操作，不执行也不挂住。
+                    // 结构化记录让替补/客户端能看到「为什么没执行」。
+                    let payload = json!({
+                        "needs_human": {
+                            "tool": tool_name,
+                            "action": req.action,
+                            "resources": req.resources,
+                            "message": req.message,
+                            "agent": self.runtime.agent.agent_id,
+                        }
+                    });
+                    let mut log = self.runtime.log.lock().unwrap();
+                    log.append(RecordKind::ClientInstruction, payload, |_| {})
+                        .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
+                    return Err(ErrorData::internal_error(
+                        json!({
+                            "error": {
+                                "kind": "needs_human",
+                                "reason": "无人值守：该操作必须由人批准，已暂停",
+                                "action": req.action,
+                                "resources": req.resources,
+                            }
+                        })
+                        .to_string(),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        // 文档 02/13：外部副作用必须在**写意图之前**先查租约与无人值守批准。
+        // 暂停时不留下外部意图，避免重启后的恢复流程把暂停中的操作重做一遍；
+        // 内部工作不受影响，照常继续。
+        if matches!(tool_name, "external_push" | "send_message") {
+            let log_epoch = self.runtime.log.lock().unwrap().epoch();
+            if let Err(pause) = self.runtime.external_lease.check(log_epoch) {
+                let payload = json!({
+                    "external_paused": {
+                        "tool": tool_name,
+                        "kind": pause.kind(),
+                        "reason": pause.reason(),
+                    }
+                });
+                self.runtime
+                    .log
+                    .lock()
+                    .unwrap()
+                    .append(RecordKind::ClientInstruction, payload, |_| {})
+                    .map_err(|e| ErrorData::internal_error(format!("gate: {e}"), None))?;
+                return Err(ErrorData::internal_error(pause.to_json().to_string(), None));
+            }
+            // 无人值守时外部副作用属于必须由人批准的操作；只有用户曾以
+            // `always` 持久化 allow 规则才放行。
+            if jita_agent::permission::PermissionGate::unattended_requested() {
+                let approved = {
+                    let gate = self.runtime.agent.permission_gate.lock().unwrap();
+                    gate.saved_allows(tool_name, "*")
+                        || gate.saved_allows("external_side_effect", "*")
+                };
+                if !approved {
+                    let payload = json!({
+                        "needs_human": {
+                            "tool": tool_name,
+                            "kind": "needs_human",
+                            "reason": "无人值守：外部副作用必须由人批准，已暂停",
+                        }
+                    });
+                    self.runtime
+                        .log
+                        .lock()
+                        .unwrap()
+                        .append(RecordKind::ClientInstruction, payload, |_| {})
+                        .map_err(|e| ErrorData::internal_error(format!("permission: {e}"), None))?;
+                    return Err(ErrorData::internal_error(
+                        json!({
+                            "error": {
+                                "kind": "needs_human",
+                                "reason": "无人值守：外部副作用必须由人批准，已暂停",
+                                "tool": tool_name,
+                            }
+                        })
+                        .to_string(),
                         None,
                     ));
                 }
@@ -767,6 +849,10 @@ pub async fn run_gdk_with_cancel(
     }
 
     let agent_runtime = Arc::new(AgentRuntime::new(&cfg.workspace, None));
+    // 单机完整可用：本地租约永远允许外部操作；配置 coordinator 的节点
+    // 以后只需换成 `DriverLease::start`，闸门读取的仍是同一份状态视图。
+    let driver_lease = DriverLease::local(&cfg.session_id, epoch);
+    let external_lease = LeaseGuard::from_driver(&driver_lease, false);
     let runtime = Arc::new(HarnessRuntime {
         log: Mutex::new(log),
         cache: Mutex::new(MessageCache::default()),
@@ -776,6 +862,7 @@ pub async fn run_gdk_with_cancel(
         container,
         browser,
         agent: agent_runtime.clone(),
+        external_lease,
     });
 
     // GDK 的 messages_since_kickoff 需要一个用户消息作为回合起点。
@@ -887,6 +974,7 @@ pub async fn run_gdk_with_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jita_core::side_effect::LeaseView;
 
     #[test]
     fn conversation_replay_is_stateless() {
@@ -899,5 +987,118 @@ mod tests {
             ),
         ]);
         assert_eq!(tool_request_count(&c), 1);
+    }
+
+    /// 文档 00/02/13：租约降级时 gdk 的外部副作用分支必须暂停在写意图之前；
+    /// 内部工具照常执行，租约恢复后同一调用只产生一次远端副作用。
+    #[tokio::test]
+    async fn m3_external_push_paused_by_lease_then_resumes_once() {
+        let root = std::env::temp_dir().join(format!(
+            "jita-gdk-lease-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sessions = root.join("sessions");
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let path = log_path(&sessions, "s1");
+        let (log, _) = SessionLog::open(&path, "s1", 3).unwrap();
+        let lease = Arc::new(Mutex::new(LeaseView {
+            epoch: 3,
+            is_driver: true,
+            replica_acked: true,
+            external_allowed: false,
+            note: "coordinator 不可达 · 不能替补，外部操作暂停".into(),
+        }));
+        let runtime = Arc::new(HarnessRuntime {
+            log: Mutex::new(log),
+            cache: Mutex::new(MessageCache::default()),
+            log_path: path.clone(),
+            workspace: workspace.clone(),
+            checkpointer: None,
+            container: None,
+            browser: None,
+            agent: Arc::new(AgentRuntime::new(&workspace, Some("build"))),
+            external_lease: LeaseGuard::from_shared(lease.clone(), false),
+        });
+        let provider = HarnessToolProvider { runtime: runtime.clone() };
+        let session = HarnessSession {
+            id: "s1".into(),
+            conversation: Conversation::new_unvalidated(Vec::<Message>::new()),
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let emitter = Emitter::new(tx, CancellationToken::new());
+
+        let push_args = json!({
+            "command": "git push origin main",
+            "idempotency_key": "push:gdk:main",
+        });
+        let push_request = || {
+            CallToolRequestParams::new("external_push")
+                .with_arguments(push_args.as_object().unwrap().clone())
+        };
+
+        // 暂停：不执行远端操作，也不留下可被恢复流程重做的外部意图。
+        let paused = provider
+            .call(&session, "call-push", push_request(), &emitter)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{paused:?}").contains("external_paused"),
+            "应是结构化 external_paused：{paused:?}"
+        );
+        let remote = sessions.join("remote.log");
+        assert!(!remote.exists(), "暂停时不得产生远端副作用");
+        {
+            let log = runtime.log.lock().unwrap();
+            assert!(
+                !log.records().iter().any(|r| {
+                    matches!(r.kind, RecordKind::ToolIntent | RecordKind::ToolResult)
+                        && r.intent_key.as_deref() == Some("call-push")
+                }),
+                "暂停发生在写意图之前，重启恢复不得重做"
+            );
+        }
+
+        // 内部工作照常：写文件不需要租约。
+        let write_args = json!({"path": "internal.txt", "content": "内部写文件继续\n"});
+        provider
+            .call(
+                &session,
+                "call-write",
+                CallToolRequestParams::new("write_file")
+                    .with_arguments(write_args.as_object().unwrap().clone()),
+                &emitter,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("internal.txt")).unwrap(),
+            "内部写文件继续\n"
+        );
+
+        // 恢复可达：同一调用此时执行一次；再次调用只回放完成结果。
+        lease.lock().unwrap().external_allowed = true;
+        provider
+            .call(&session, "call-push", push_request(), &emitter)
+            .await
+            .unwrap();
+        provider
+            .call(&session, "call-push", push_request(), &emitter)
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(&remote).unwrap();
+        assert_eq!(
+            text.lines().filter(|l| l.contains("push:gdk:main")).count(),
+            1,
+            "同一幂等键只能执行一次：{text}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
