@@ -6,6 +6,7 @@
 pub mod node;
 
 use jita_protocol::Seq;
+use jita_protocol::ops::{Actor, Decision, Operation, OperationRequest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +24,37 @@ pub enum CommandKind {
     StopTurn,
     ApproveToolCall { intent_key: String },
     HandOverTo { node: String },
+}
+
+impl ClientCommand {
+    /// 旧 iroh 控制面指令映射到统一操作合同；直连客户端视为人操作。
+    /// 保留 `ClientCommand` 线格式，避免破坏已发布的客户端与测试。
+    pub fn into_operation_request(self) -> OperationRequest {
+        let session_id = self.session_id;
+        let op = match self.kind {
+            CommandKind::Message(text) => Operation::SendMessage {
+                session_id: session_id.clone(),
+                text,
+            },
+            CommandKind::StopTurn => Operation::StopTurn {
+                session_id: session_id.clone(),
+            },
+            CommandKind::ApproveToolCall { intent_key } => Operation::Decide {
+                session_id: session_id.clone(),
+                intent_key,
+                decision: Decision::Approve,
+            },
+            CommandKind::HandOverTo { node } => Operation::HandOver {
+                session_id: session_id.clone(),
+                to_node: node,
+            },
+        };
+        OperationRequest {
+            request_id: self.request_id,
+            actor: Actor::Human,
+            op,
+        }
+    }
 }
 
 /// 所有节点都离线时，客户端只能看到会话列表和各节点最后上报的 seq。
@@ -67,6 +99,11 @@ impl CommandInbox {
         out
     }
 
+    /// 只取走一条已接收的指令；daemon 用它避免并发连接互相抢 pending。
+    pub fn take(&mut self, request_id: &str) -> Option<ClientCommand> {
+        self.pending.remove(request_id)
+    }
+
     pub fn len(&self) -> usize {
         self.pending.len()
     }
@@ -106,6 +143,15 @@ mod tests {
         assert!(inbox.is_empty());
         // 取走后再收到同一个 requestId 仍视为已见
         assert!(!inbox.submit(cmd("r1", "又来了")));
+
+        // daemon 只取自己连接的那一条，不抢其他连接的 pending。
+        assert!(inbox.submit(cmd("r3", "单独取走")));
+        assert_eq!(
+            inbox.take("r3").map(|c| c.request_id),
+            Some("r3".to_owned())
+        );
+        assert!(inbox.take("r3").is_none());
+        assert!(inbox.is_empty());
     }
 
     #[test]

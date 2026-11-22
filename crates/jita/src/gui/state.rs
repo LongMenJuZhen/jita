@@ -214,7 +214,7 @@ impl State {
     }
 
     pub fn running(&self) -> bool {
-        self.node.child.is_some()
+        self.node.running()
     }
 
     pub fn selected_epoch(&self) -> u64 {
@@ -393,7 +393,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::StopTurn => {
             if state.running() {
                 state.node.stop();
-                state.notice = Some("已停止 · 已提交的步骤不会重复".into());
+                state.notice = Some("已请求停止 · 当前步骤结束后退出".into());
                 state.refresh();
             } else {
                 state.notice = Some("当前没有在跑的任务".into());
@@ -1016,7 +1016,6 @@ fn submit(state: &mut State) -> Task<Message> {
         return Task::none();
     }
     let session = state.selected.clone().unwrap();
-    let workspace = workspace_for(state, &session);
     let provider = state.configured();
     // 文档 15 阶段 Q：命令级 agent 覆盖优先于 @ 提及（opencode switchAgent）。
     if let Some(a) = &command_agent {
@@ -1027,7 +1026,6 @@ fn submit(state: &mut State) -> Task<Message> {
     let agent_id = state.agent_id.clone();
     match state.node.start(
         &session,
-        &workspace,
         6,
         provider,
         &task,
@@ -1056,22 +1054,25 @@ fn create_session(state: &mut State) -> Task<Message> {
         state.notice = Some("给会话起个名字".into());
         return Task::none();
     }
-    let id = slug(&title, state.sessions.len());
     let workspace = if state.new_workspace.trim().is_empty() {
         default_workspace(&title)
     } else {
         PathBuf::from(state.new_workspace.trim())
     };
-    // 会话目录先建好；日志由子进程的 dev 入口创建
-    let _ = std::fs::create_dir_all(&state.node.dir);
-    let _ = std::fs::create_dir_all(&workspace);
-    state.selected = Some(id.clone());
-    state.overlay = Overlay::None;
-    state.new_session_open = false;
-    state.draft.clear();
-    state.notice = Some(format!("已新建「{title}」· 在下方输入任务并回车"));
-    state.refresh();
-    remember_workspace(state, &id, &workspace);
+    match state
+        .node
+        .create_session(&title, &workspace, Some(&state.agent_id))
+    {
+        Ok(session) => {
+            state.selected = Some(session.session_id);
+            state.overlay = Overlay::None;
+            state.new_session_open = false;
+            state.draft.clear();
+            state.notice = Some(format!("已新建「{title}」· 在下方输入任务并回车"));
+            state.refresh();
+        }
+        Err(e) => state.notice = Some(format!("新建会话失败：{e}")),
+    }
     Task::none()
 }
 
@@ -1093,18 +1094,4 @@ fn default_workspace(title: &str) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("jita").join("ws").join(slug(title, 0))
-}
-
-fn workspace_for(state: &State, session: &str) -> PathBuf {
-    let file = state.node.dir.join(format!("{session}.workspace"));
-    std::fs::read_to_string(&file)
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| default_workspace(session))
-}
-
-fn remember_workspace(state: &State, session: &str, workspace: &std::path::Path) {
-    let _ = std::fs::write(
-        state.node.dir.join(format!("{session}.workspace")),
-        workspace.display().to_string(),
-    );
 }

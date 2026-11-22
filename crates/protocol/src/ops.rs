@@ -137,6 +137,15 @@ pub enum OpOutput {
     },
     TurnStopping {
         session_id: String,
+        /// 子进程在 SIGINT 后自行退出，没有触发 SIGKILL。
+        #[serde(default)]
+        graceful: bool,
+        /// 截止时间内没有退出，执行器已 SIGKILL。
+        #[serde(default)]
+        forced: bool,
+        /// 调用时是否有执行器持有、且仍在运行的回合。
+        #[serde(default)]
+        had_active_turn: bool,
     },
     Sessions {
         sessions: Vec<SessionSummary>,
@@ -389,6 +398,24 @@ mod tests {
         assert_eq!(decoded.session_id(), "s1");
         assert_eq!(decoded.seq(), 9);
         assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn old_turn_stopping_without_stop_flags_still_decodes() {
+        let old = serde_json::json!({
+            "result": "ok",
+            "value": {"output": "turn_stopping", "session_id": "s1"}
+        });
+        let result: OperationResult = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            result,
+            OperationResult::Ok(OpOutput::TurnStopping {
+                session_id: "s1".into(),
+                graceful: false,
+                forced: false,
+                had_active_turn: false,
+            })
+        );
     }
 
     #[test]
