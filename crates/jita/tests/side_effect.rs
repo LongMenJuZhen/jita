@@ -7,8 +7,8 @@ use jita_core::{
     log_path,
     session_log::{self, SessionLog},
     side_effect::{
-        GateClient, GateRequest, GateServer, LeaseView, RecoveryReport, RemoteState,
-        SideEffectGate, recover_all,
+        GateClient, GateRequest, GateServer, LeaseGuard, LeaseView, RecoveryReport,
+        RemoteState, SideEffectGate, recover_all,
     },
 };
 use std::collections::BTreeMap;
@@ -49,8 +49,7 @@ fn make_gate(dir: &Path, session: &str, epoch: u64, require_ack: bool) -> Result
         socket_path: socket.clone(),
         session_id: session.to_owned(),
         log: log.clone(),
-        lease: lease.clone(),
-        require_replica_ack: require_ack,
+        lease: LeaseGuard::from_shared(lease.clone(), require_ack),
     }
     .spawn()?;
     Ok((server, log, lease, socket))
@@ -98,6 +97,89 @@ fn m3_gate_rejects_stale_lease_and_missing_replica_ack() -> Result<()> {
         lease_epoch: 3,
     })?;
     assert!(ok.ok);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// 文档 00/13：coordinator 不可达且不能替补时，外部副作用暂停但内部工作照常；
+/// 恢复可达后只执行一次，不写重复完成记录。
+#[test]
+fn m3_degraded_coordinator_pauses_external_but_allows_internal_work() -> Result<()> {
+    let root = tmp("degraded");
+    let dir = root.join("sessions");
+    std::fs::create_dir_all(&dir)?;
+    let (log, _) = SessionLog::open(&log_path(&dir, "s1"), "s1", 3)?;
+    let log = Arc::new(Mutex::new(log));
+    let view = Arc::new(Mutex::new(LeaseView {
+        epoch: 3,
+        is_driver: true,
+        replica_acked: true,
+        external_allowed: false,
+        note: "coordinator 不可达 · 不能替补，外部操作暂停".into(),
+    }));
+    let socket = dir.join("gate.sock");
+    let _server = SideEffectGate {
+        socket_path: socket.clone(),
+        session_id: "s1".into(),
+        log: log.clone(),
+        lease: LeaseGuard::from_shared(view.clone(), false),
+    }
+    .spawn()?;
+    let client = GateClient::new(&socket);
+    let remote = RemoteState { path: dir.join("remote.log") };
+    let key = "push:degraded:main";
+
+    // 外部操作被暂停：结构化 external_paused，未写意图/完成，也没有远端副作用。
+    let paused = client.request_raw(&GateRequest::Begin {
+        intent_key: "k-degraded".into(),
+        command: "git push origin main".into(),
+        class: SideEffectClass::ExternalVerifiable,
+        idempotency_key: key.into(),
+        lease_epoch: 3,
+    })?;
+    assert!(!paused.ok);
+    let err = paused.error.unwrap_or_default();
+    assert!(err.contains("external_paused"), "应是结构化暂停：{err}");
+    assert!(err.contains("coordinator 不可达"), "应说明原因：{err}");
+    assert!(!remote.already_done(key)?, "暂停时不得产生远端副作用");
+    assert!(
+        log.lock().unwrap().records().is_empty(),
+        "暂停发生在写意图之前，保持干净可重做"
+    );
+
+    // 内部工作照常：写文件不依赖租约。
+    let internal = dir.join("internal.txt");
+    std::fs::write(&internal, "内部写文件继续\n")?;
+    assert_eq!(std::fs::read_to_string(&internal)?, "内部写文件继续\n");
+
+    // 恢复可达：同一操作此时才执行，且只执行一次。
+    {
+        let mut v = view.lock().unwrap();
+        v.external_allowed = true;
+        v.note = "coordinator 已恢复".into();
+    }
+    client.begin(
+        "k-degraded",
+        "git push origin main",
+        SideEffectClass::ExternalVerifiable,
+        key,
+        3,
+    )?;
+    remote.execute("push", key)?;
+    client.complete("k-degraded", serde_json::json!({"ok": true}))?;
+    assert_eq!(remote.counts()?[key], 1);
+
+    // 再恢复一次 / 再接管：已有完成记录，绝不重复执行。
+    let report = recover_all(&mut log.lock().unwrap(), &dir, "s1")?;
+    assert_eq!(report, RecoveryReport::default());
+    assert_eq!(remote.counts()?[key], 1);
+    let records = log.lock().unwrap().records().to_vec();
+    assert_eq!(
+        records.iter().filter(|r| r.kind == RecordKind::ToolResult).count(),
+        1,
+        "完成记录只能有一条"
+    );
+
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -172,8 +254,7 @@ fn m3_failover_never_duplicates_push_or_message() -> Result<()> {
         socket_path: socket.clone(),
         session_id: session.to_owned(),
         log: log.clone(),
-        lease: lease.clone(),
-        require_replica_ack: false,
+        lease: LeaseGuard::from_shared(lease.clone(), false),
     }
     .spawn()?;
 

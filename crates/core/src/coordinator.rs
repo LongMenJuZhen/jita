@@ -117,6 +117,32 @@ pub struct DriverLease {
     node: String,
 }
 
+/// `DriverLease` 的只读状态句柄：外部副作用闸门等热路径只读它，
+/// 不持有续约线程，也不触发任何网络请求。状态读不到时按最保守的
+/// 「不可外部操作」处理，避免把分叉/被拒误判成可写。
+#[derive(Clone)]
+pub struct LeaseStatusHandle {
+    status: Arc<Mutex<LeaseStatus>>,
+}
+
+impl LeaseStatusHandle {
+    pub fn status(&self) -> LeaseStatus {
+        match self.status.lock() {
+            Ok(s) => s.clone(),
+            Err(_) => LeaseStatus {
+                epoch: 0,
+                phase: LeasePhase::Rejected,
+                external_allowed: false,
+                note: "租约状态不可读，按最保守状态暂停外部操作".into(),
+            },
+        }
+    }
+
+    pub fn external_allowed(&self) -> bool {
+        self.status().external_allowed
+    }
+}
+
 impl DriverLease {
     /// 未配置 coordinator：完全本地，不创建客户端、不发任何请求。
     pub fn local(session_id: &str, epoch: Epoch) -> Self {
@@ -219,6 +245,11 @@ impl DriverLease {
 
     pub fn status(&self) -> LeaseStatus {
         self.status.lock().map(|s| s.clone()).unwrap_or_else(|_| LeaseStatus::local(0))
+    }
+
+    /// 供外部副作用闸门读取的只读视图；与 `status()` 共享同一份状态。
+    pub fn status_handle(&self) -> LeaseStatusHandle {
+        LeaseStatusHandle { status: self.status.clone() }
     }
 
     /// 会话日志写入 / 外部副作用闸门只读这个本地状态，不联网。

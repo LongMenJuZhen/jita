@@ -207,6 +207,9 @@ pub enum Decision {
     Allow,
     Deny,
     Ask(PermissionRequest),
+    /// 无人值守时遇到必须由人批准的操作：不执行、不挂住，
+    /// 返回结构化请求让上层记录 `needs_human`，agent 可以继续做别的事。
+    NeedsHuman(PermissionRequest),
 }
 
 /// 文档 15 阶段 P：结构化拒绝（对齐 opencode `core/permission.ts` 的
@@ -337,8 +340,10 @@ impl PermissionGate {
     }
 
     /// 对齐 opencode 的 `evaluateInput` 多资源汇总：任一 deny → deny，
-    /// 任一 ask → ask，否则 allow。`Unattended`（无人值守）规则在结果为 ask 时
-    /// 接管：全部资源在 settled 规则下 allow 则放行，否则拒绝（带 reason）。
+    /// 任一 ask → ask，否则 allow。`unattended` 只表示「当前无人可批准」，
+    /// 其规则内容不再作为全局放行开关（旧 `allow` 语义已移除）：显式规则或
+    /// 用户持久化的 `always` allow 已经把结果变成 allow；仍是 ask 的一律
+    /// 返回 `NeedsHuman`。
     pub fn ask_with_unattended(
         &self,
         action: &str,
@@ -348,56 +353,58 @@ impl PermissionGate {
     ) -> Decision {
         let expanded = Self::expand_resources(action, resources);
         let effects = self.effects_for_expanded(action, &expanded);
-        let mut effect = if effects.contains(&PermissionEffect::Deny) {
+        let effect = if effects.contains(&PermissionEffect::Deny) {
             PermissionEffect::Deny
         } else if effects.contains(&PermissionEffect::Ask) {
             PermissionEffect::Ask
         } else {
             PermissionEffect::Allow
         };
-        let mut reason: Option<String> = None;
-        if effect == PermissionEffect::Ask {
-            if let Some(u) = unattended {
-                let settled: Vec<&Ruleset> = vec![&self.rules, &self.saved, u];
-                let all_allowed = expanded.iter().all(|r| {
-                    evaluate_many_case(action, r, &settled, false).effect
-                        == PermissionEffect::Allow
-                });
-                if all_allowed {
-                    effect = PermissionEffect::Allow;
-                } else {
-                    effect = PermissionEffect::Deny;
-                    reason = Some(format!(
-                        "Permission {action} needs approval, and nobody is present to give it"
-                    ));
-                }
-            }
-        }
         match effect {
             PermissionEffect::Allow => Decision::Allow,
-            PermissionEffect::Deny => {
-                let _ = reason; // 结构化理由由 assert_not_denied / GDK 日志承载
-                Decision::Deny
+            PermissionEffect::Deny => Decision::Deny,
+            PermissionEffect::Ask => {
+                let mut req = PermissionRequest {
+                    id: format!(
+                        "per_{}_{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis(),
+                        REQUEST_COUNTER.fetch_add(1, Ordering::SeqCst)
+                    ),
+                    action: action.to_owned(),
+                    resources: expanded,
+                    message: message.to_owned(),
+                };
+                if unattended.is_some() {
+                    req.message = format!(
+                        "{}（无人值守：必须由人批准，已暂停该操作）",
+                        req.message
+                    );
+                    Decision::NeedsHuman(req)
+                } else {
+                    Decision::Ask(req)
+                }
             }
-            PermissionEffect::Ask => Decision::Ask(PermissionRequest {
-                id: format!(
-                    "per_{}_{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis(),
-                    REQUEST_COUNTER.fetch_add(1, Ordering::SeqCst)
-                ),
-                action: action.to_owned(),
-                resources: expanded,
-                message: message.to_owned(),
-            }),
         }
     }
 
     /// 单资源/通用入口；保持原有 `ask` 签名与行为（单资源零回归）。
     pub fn ask(&self, action: &str, resources: &[String], message: &str) -> Decision {
         self.ask_with_unattended(action, resources, message, None)
+    }
+
+    /// 是否处于无人值守模式。环境变量名保留，但值不再有
+    /// 「allow=全局放行」的含义：只要设置就表示没人能批准。
+    pub fn unattended_requested() -> bool {
+        std::env::var_os("JITA_PERMISSION_UNATTENDED").is_some()
+    }
+
+    /// 只检查用户持久化的 `always` allow 规则（不含 agent 默认规则）。
+    /// 无人值守时外部副作用等「必须由人批准」的操作靠它放行。
+    pub fn saved_allows(&self, action: &str, resource: &str) -> bool {
+        evaluate_many(action, resource, &[&self.saved]).effect == PermissionEffect::Allow
     }
 
     /// 处理用户的批准回复；`always` 会持久化一条 allow 规则（内存）。
@@ -568,24 +575,34 @@ mod tests {
     }
 
     #[test]
-    fn unattended_rules_settle_asks_without_a_user() {
+    fn unattended_asks_never_auto_allow_and_become_needs_human() {
         let gate = PermissionGate::new(vec![
             PermissionRule::new("*", "*", PermissionEffect::Ask),
         ]);
         // 无 unattended → 照常询问
         assert!(matches!(gate.ask("shell", &["ls".into()], "?"), Decision::Ask(_)));
-        // unattended allow 全部资源 → 放行
+        // 旧 `allow` 规则集不再有全局放行效果：ask 一律 needs_human
         let allow = vec![PermissionRule::new("*", "*", PermissionEffect::Allow)];
-        assert_eq!(
+        assert!(matches!(
             gate.ask_with_unattended("shell", &["ls".into()], "?", Some(&allow)),
+            Decision::NeedsHuman(_)
+        ));
+        // 空规则集同样只是「无人可批准」
+        assert!(matches!(
+            gate.ask_with_unattended("shell", &["ls".into()], "?", Some(&Vec::new())),
+            Decision::NeedsHuman(_)
+        ));
+        // 用户已持久化 always allow → 照常放行（不需要再询问）
+        let saved = PermissionGate::with_saved(
+            vec![PermissionRule::new("*", "*", PermissionEffect::Ask)],
+            vec![PermissionRule::new("shell", "ls", PermissionEffect::Allow)],
+        );
+        assert_eq!(
+            saved.ask_with_unattended("shell", &["ls".into()], "?", Some(&allow)),
             Decision::Allow
         );
-        // unattended 不含该动作 → 无人可批准，拒绝
-        let partial = vec![PermissionRule::new("read", "*", PermissionEffect::Allow)];
-        assert_eq!(
-            gate.ask_with_unattended("shell", &["ls".into()], "?", Some(&partial)),
-            Decision::Deny
-        );
+        assert!(saved.saved_allows("shell", "ls"));
+        assert!(!saved.saved_allows("shell", "rm -rf /"));
     }
 
     #[test]

@@ -13,12 +13,12 @@
 | 内置 agent | `build`（默认 primary）、`plan`（只读 primary）、`general`、`explore`（subagent）、`title`/`summary`/`compaction`（hidden） | `jita_agent::definition::builtins()` |
 | 自定义 agent | `{agent,agents,mode,modes}/**/*.md` + frontmatter：`description`、`mode`(subagent/primary/all)、`model`/`variant`、`temperature`、`top_p`、`prompt`/`system`、`tools`、`permission`、`steps`/`maxSteps`、`hidden`、`color`、`disable`/`disabled`、`options`；`{mode,modes}` 强制 primary、`model#variant`、v1/v2 混合兼容、未知字段归 options、frontmatter 容错 sanitize（未加引号冒号/前置 tag 转 block scalar）、`expandPermissions` 只对 pathActions 展开 `~`/`$HOME`；配置 `default_agent` | `definition::load_markdown` / `split_frontmatter` / `sanitize_frontmatter` / `discover`（`~/.config/jita/agent/`、项目 `.jita/agent/`、`agent|agents|mode|modes`） |
 | agent 选择 | Tab 切换、`@general` 提及、hidden 不进补全 | `jita agent list|show|run`、GUI Tab / `@`、composer |
-| 权限 | `Rule{action,resource,effect}`、last-match 通配、默认 4 条 + `external_directory ask`；`once/always/reject`；路径动作 `~`/`$HOME` 展开、越界询问批准后放行；**多资源求值取最严**（对齐 `evaluateInput`）、`allows`/`assertNotDenied`（只判定不询问）、`Blocked`（结构化拒绝带 rules/reason）、`Unattended`（无人值守）、`ignoresCase`（darwin）、`save`/`always` 批量放行；`jita agent permission check` 可核对 | `jita_agent::permission` + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门（deny 日志带 Blocked） |
+| 权限 | `Rule{action,resource,effect}`、last-match 通配、默认 4 条 + `external_directory ask`；`once/always/reject`；路径动作 `~`/`$HOME` 展开、越界询问批准后放行；**多资源求值取最严**（对齐 `evaluateInput`）、`allows`/`assertNotDenied`（只判定不询问）、`Blocked`（结构化拒绝带 rules/reason）、`Unattended`（**设置即表示无人可批准：ask 不得自动放行，统一返回 `needs_human`**；持久化的 `always` allow 仍生效）、`ignoresCase`（darwin）、`save`/`always` 批量放行；`jita agent permission check` 可核对 | `jita_agent::permission` + `tools::ToolContext.safe_path` + GDK `call()` 权限闸门（deny 日志带 Blocked）+ `tools::codemode` 逐子调用权限判断 |
 | 工具（核心） | `shell`、`read`、`write`、`edit`、`patch`、`glob`、`grep`、`webfetch`、`websearch`、`file-diff` | `tools::fs` / `tools::web` / `tools::shell` |
 | 工具（会话/规划） | `todo`(todowrite/todoread)、`question`、`task`/`subagent`、`skill`、`session-search`、`artifact`、`automation` + 真实动作子工具 `artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、`session_read` | `tools::meta` / `tools::actions` |
 | 工具（其它） | `image-generate`(精确名 `experimental_image_generate`)、`video-generate`(`experimental_video_generate`)、`mcp-resource`、`mcp-events`、`opencode`、`codemode` + `opencode` 命名空间真实动作 `worktree_create/list/remove`、`models`、`list_mcp_resources`/`read_mcp_resource`/`list_mcp_events` | `tools::media` / `tools::meta` / `tools::codemode` / `tools::actions` |
 | 工具 direct 分流（阶段 L） | 对齐 v2.3.0 `core/tool.ts` 的 `snapshot(permissions)` 与 codemode 工具的 `direct` 分流（该 tag 的 `schema/tool.ts` 无 `hidden` 字段）；命名空间/codemode 子工具 `direct=false`，不进主模型清单，由 codemode catalog 编排或按名调用（既保持小模型工具集稳定，又不丢精确名） | `tools::Tool::direct` / `Registry::model_descriptors` / `AgentRuntime::descriptors` / `jita agent tools` 分类输出 |
-| `codemode`（阶段 L） | opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为**按调用计划逐个真实执行**工具（含命名空间子工具），结果随完成记录写日志 | `tools::codemode`（真实执行，非仅返回契约） |
+| `codemode`（阶段 L/W2） | opencode 执行模型写的 TypeScript；Rust 版不引入 JS 运行时，改为**按调用计划逐个真实执行**工具（含命名空间子工具），结果随完成记录写日志；每个子调用与直接调用走**同一套**权限判断（含 Ask、按路径资源、external_directory），Ask/needs_human 不执行 | `tools::codemode`（真实执行，非仅返回契约） |
 | 系统提示 | 环境信息 + instructions（`AGENTS.md` 优先、`CLAUDE.md` 回退、全局 `~/.claude/CLAUDE.md` 回退、`instruction` 配置 + config.instructions 路径/glob/URL、global 先渲染） + agent system | `prompt::system_prompt` / `system_prompt_with_extra` / `instruction`（`prefer_agents`/`discover_with_home`） / `config` |
 | 上下文 | compaction（压缩，含运行时自动压缩 auto/buffer/keep/background）、title（3–5 词标题）、summary（PR 式摘要） | `session::compaction` / `title` / `summary` / `CompactionSettings` / `compact_view`；`ProviderInference::infer` 请求边界折叠 |
 | 命令 | `/command` markdown：`description`、`agent`/`model`（覆盖 switchAgent/switchModel）、`template`、`subagent`/`subtask`；模板 `$ARGUMENTS`、`$1..$N`（末位吞并）、无占位符自动追加 input、`!`shell`（按 `config.shell` 选 shell + combineOutput）、@file；`{command,commands}/**/*.md` + config.commands 内联定义 | `command`（双目录发现 / `render_with_shell` / 命令级覆盖）+ `config::inline_commands`（GUI/CLI 合并，`jita agent config` 的 `command_overrides` 可见） |
@@ -125,9 +125,11 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     （只判定不询问）、`effects_for` **全部资源求值取最严**（此前 `ask` 只看第一个资源，
     是真缺口）、`ask_with_unattended`（`Unattended` 无人值守，CI/automation 不挂住）、
     `evaluate_many_case`（`ignoresCase` darwin 大小写）。GDK `call()` 拒绝分支把 `Blocked`
-    的 rules/reason 写进 `permission_denied` 日志，并支持 `JITA_PERMISSION_UNATTENDED=
-    allow|deny`；`jita agent permission check` 输出 effects/allows/denied/blocked/unattended
-    作可见证据。保存规则 `always` 批量覆盖 request 全部资源（对齐 opencode）。
+    的 rules/reason 写进 `permission_denied` 日志，并支持
+    `JITA_PERMISSION_UNATTENDED`；`jita agent permission check` 输出
+    effects/allows/denied/blocked/unattended 作可见证据。保存规则 `always` 批量覆盖
+    request 全部资源（对齐 opencode）。阶段 P 最初把环境变量值解释为 `allow|deny`，
+    W2 已修正为安全语义（见第 19 条），不再存在全局放行开关。
 17. **Q 命令系统细则（B4/B9）**：对照 opencode `core/config/plugin/command.ts` 与
     `core/config/plugin/reference.ts`，补齐命令级 `agent`/`model` 覆盖（此前 `Command`
     有字段但 GUI 从不接线——真缺口）：GUI `/` 命令下发时把 `cmd.agent` 覆盖 `agent_id`
@@ -146,13 +148,29 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
     `|-`）容错重试，避免整个 frontmatter 被丢弃；`parse_rules` 对 pathActions
     （read/edit/external_directory）规则资源展开 `~`/`$HOME`，bash 等 shell 文本
     不改写（对齐 `expandPermissions`）。`jita agent show` 可见证据。
+19. **W2 外部副作用闸门接租约 + 权限不绕过**：
+    - `SideEffectGate` 的租约来源改为 `LeaseGuard`，可直接读取 `DriverLease` 的只读
+      `LeaseStatusHandle`（热路径不联网）。`external_allowed()==false` 时 gate 返回
+      `{"error":{"kind":"external_paused","reason":"..."}}`，**不写意图、不写完成记录**；
+      epoch 失效 / 非 driver 返回 `lease_invalid`，缺热备确认返回 `replica_not_acked`。
+      单机 `DriverLease::local` 仍恒允许，行为不变。
+    - GDK 的外部副作用分支（`external_push` / `send_message`）在**写意图之前**检查租约；
+      暂停时只写 `external_paused` 的 ClientInstruction，不留下可被重启恢复流程重做的
+      外部意图；内部工具照常执行。
+    - codemode 的每个子调用都按实际工具动作、`filePath`/`path` 资源与
+      `external_directory` 判定走完整权限闸门；Ask 子调用不执行并在结果里返回结构化
+      待批准信息，Deny 仍整体拒绝。
+    - `JITA_PERMISSION_UNATTENDED` 只表示「当前无人可批准」，值不再有 `allow` 的全局
+      放行含义。无人值守时仍为 ask 的操作与外部副作用一律返回结构化 `needs_human`，
+      agent 可以继续处理其他工作；用户通过 `always` 持久化的 allow 规则照常放行。
 
 ## 5. 与 opencode 的差异（有意保留）
 
 - 工具名 `write_file` 作为 `write` 的别名保留（jita 既有会话日志与验收依赖它）；
 - 所有工具默认在**工作区内**执行；工作区外路径需 `external_directory` 权限批准
   （默认 `ask`，可 `jita agent permission allow external_directory <dir>` 持久化放行），
-  外部副作用仍走文档 02 的意图记录 + 权限系统；
+  外部副作用仍走文档 02 的意图记录 + 权限系统，并在写意图前检查 coordinator 租约：
+  租约降级到不可外部操作时返回结构化 `external_paused`，内部工作继续；
 - 单机断网可用：`webfetch`/`websearch`/`image-generate`/`video-generate` 在无网络时明确报错而不挂住；
 - 会话真相仍在 `*.hlog`；compaction/title/summary 的输出也写进日志，替补后不用重算。
 - LSP：实现了完整的 stdio LSP 客户端与 `lsp-diagnostics` 工具，但**外部语言服务器二进制**
@@ -226,7 +244,8 @@ AGENTS.md / CLAUDE.md                 instructions（项目与家目录逐级发
 | 验收可靠性（阶段 M） | `verify-milestones.sh` 的 M0 门槛加 `--test-threads=1`：两个真实模型（Ollama）测试并发会抢同一个本地模型、小模型偶发不产生 tool_call 导致偶发 FAILED；串行后连续复跑 `all` 稳定 `exit=0 / 267 ok / 0 FAILED` |
 | formatter 全量对齐（阶段 N） | `cargo test -p jita-agent formatter::tests`（7 项）；`jita agent config` 显示 27 个 `formatter_specs`（26 内置 + 自定义 marker，含 ruff/pint/air/uv/biome）；真窗口写后格式化 `demo.fmt` 含 `FORMATTED:ENV_OK`（environment 注入生效）、RESULT 含 `formatted` metadata；截图 `docs/story-shots/32` |
 | hooks 15 事件运行时全量触发（阶段 O） | `cargo test -p jita-agent hooks::tests`（6 项，含 `fire_standalone` 覆盖 4 个生命周期事件）、`cargo test -p jita --test agent_hooks`（4 项端到端：`SessionIdle` 出现在 `dev agent-run` 的 `hook_events` / title·summary·compact CLI fire 对应事件且 `hook_feedback` 非空 / `permission reply` fire `PermissionReplied` 属 permission 域 / 默认不写额外日志而 `JITA_AGENT_HOOKS=1` 时 `session.idle` 落盘 tui 可见）；真窗口截图 `docs/story-shots/33` |
-| 权限细则对齐（阶段 P，B3） | `cargo test -p jita-agent permission::tests`（13 项，含 5 项新增：多资源求值取最严、allows/assert_not_denied 不询问且 Blocked 带 rules/reason、Unattended 无人值守、ignoresCase）、`cargo test -p jita --test agent_permission`（3 项端到端：`permission check` 的 effects/allows/blocked/unattended / GDK deny 日志带结构化 Blocked.rules+reason / `JITA_PERMISSION_UNATTENDED=allow` 放行写外部文件、`=deny` 拒绝不留待批准）；真窗口截图 `docs/story-shots/34` |
+| 权限细则对齐（阶段 P，B3；W2 修正无人值守语义） | `cargo test -p jita-agent permission::tests`（含多资源求值取最严、allows/assert_not_denied 不询问且 Blocked 带 rules/reason、Unattended 无人值守、ignoresCase）、`cargo test -p jita --test agent_permission`（`permission check` 的 effects/allows/blocked/unattended / GDK deny 日志带结构化 Blocked.rules+reason / 无人值守 ask 与外部副作用返回 `needs_human`，持久化 `always` 仍放行）；真窗口截图 `docs/story-shots/34` |
+| W2 外部副作用租约闸门 + 权限不绕过 | `cargo test -p jita-core`（side_effect/coordinator）、`cargo test -p jita-agent tools::codemode::tests permission::tests`、`cargo test -p jita --test side_effect`（降级暂停、恢复后只执行一次）、`cargo test -p jita --test agent_permission`（无人值守 needs_human / always 放行）、`cargo test -p jita-session m3_external_push_paused_by_lease_then_resumes_once`、`cargo test -p jita --test permission_gui`、`cargo test -p jita --test coordinator_sim` |
 | 命令系统细则（阶段 Q，B4/B9） | `cargo test -p jita-agent command::tests`（8 项，含双目录发现、config.shell+combineOutput、`$N` 吞并等）+ `config::tests::reference_sources_expand_home_and_respect_hidden`（1 项：`~`/`$HOME` 展开、hidden 不进补全、description catalog）、`cargo test -p jita --test agent_command`（2 项端到端：命令级 agent=plan 覆盖拦下 write / model 覆盖进 provider 请求且 build 对照放行 / `jita agent config` 的 `command_overrides`/`reference_catalog` 可见）；真窗口截图 `docs/story-shots/35`（GUI 输入 `/deploy` 后状态栏 Build→Plan） |
 | 验收可靠性（阶段 Q） | `RemoteState::execute` 单次 `write_all` 原子写 + `entries()` 跳过被 SIGKILL 打断的残缺帧（文档 02 容错）；`jita-core side_effect::tests::remote_log_skips_torn_frames_from_killed_writers`（1 项）；修复 M3 failover 全量并行偶发 `EOF while parsing`，连跑 2 次 `cargo test --workspace` 稳定全绿（当时 239/0，阶段 R 后 243/0） |
 | agent frontmatter v2 解析细则（阶段 R，B5） | `cargo test -p jita-agent definition::tests`（8 项，含 `frontmatter_sanitize_retries_unquoted_colon_and_tag` / `parse_rules_expands_home_only_for_path_actions`）、`cargo test -p jita --test agent_frontmatter`（2 项端到端：`jita agent show` 恢复含冒号/tag 的 description、`~` 规则资源展开而 bash 不改写）；真窗口截图 `docs/story-shots/36` |
