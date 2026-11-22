@@ -43,7 +43,16 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             // 转发原请求：DO 里再次 parse_path 得到动作，不会把动作吞进 id
             stub.fetch_with_request(req).await
         }
-        Some(CoordinatorPath::Pool { .. }) => {
+        Some(CoordinatorPath::Pool { action }) => {
+            // verify-auth 是入口调 PoolDO 的内部接口，不允许外部直达
+            if action.is_internal() {
+                return Response::error("未知路径", 404);
+            }
+            // approve / revoke / nodes 必须由名册里已批准的节点签名，
+            // 否则任何人 join 后自己 approve 就能进池（真实环境实测确认过）
+            if action.requires_auth() && !authorized(&req, &env).await? {
+                return Response::error("未授权：节点不在名册、签名错误或请求重放", 401);
+            }
             let namespace = env.durable_object(POOL_DO)?;
             let stub = namespace.id_from_name("pool")?.get_stub()?;
             stub.fetch_with_request(req).await

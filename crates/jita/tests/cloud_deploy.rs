@@ -87,12 +87,11 @@ fn cloud_deploy_sends_correct_api_requests() -> Result<()> {
     assert!(upload.content_type.starts_with("multipart/form-data"), "上传应为 multipart");
     for needle in [
         "main_module",
-        "main.js",
+        "index.js",
         "durable_object_namespace",
         "SESSION_DO",
         "POOL_DO",
-        "wasm_module",
-        "coordinator.wasm",
+        "index_bg.wasm",
         "new_sqlite_classes",
         "\0asm",
         "application/javascript+module",

@@ -80,7 +80,7 @@ node_name = "pc"         # 本机在池里的名字
 用户流程：
 
 1. 打开「多机」页 → 点「部署到我的 Cloudflare」。
-2. 页面说明所需权限，并给出创建 API Token 的入口与**最小权限模板**（只要 Workers 脚本编辑，以及读取账号信息）；用户把 Token 粘贴进输入框。
+2. 页面说明所需权限，并给出创建 API Token 的入口与**最小权限模板**（只要 `Account · Workers Scripts · Edit` 一条；Account ID 留空时再加 `Account Settings · Read`，详见第 10 节）；用户把 Token 粘贴进输入框。
 3. Jita 列出账号（多个账号时让用户选），检查是否已启用 workers.dev 子域（没有就提示去 Cloudflare 控制台启用一次，附链接）。
 4. 部署：显示步骤进度（上传脚本 → 设置 secret → 登记第一个节点），失败显示 Cloudflare 返回的原文与建议。
 5. 成功后自动填好 `url`、`pool_id` 并保存 `coordinator.toml`，Token 立即从内存清除。页面明确说"Token 没有被保存，之后不需要它"。
@@ -137,7 +137,7 @@ node_name = "pc"         # 本机在池里的名字
   - `Cloudflare API Token`（默认遮蔽，有「显示」开关，部署/销毁后自动清空、不保存）；
   - `Account ID`（可留空，由 `jita cloud deploy` 调 `/accounts` 自动探测）；
   - `Worker 名称`（默认 `jita-coordinator`；冒烟/多环境建议唯一名）；
-  - `Worker 包目录`（开发版必需：含 `shim.mjs` + `coordinator.wasm`；发布版嵌入包后可留空）；
+  - `Worker 包目录`（开发版必需：含 `index.js` + `index_bg.wasm`，即 `worker-build --release` 在 `crates/worker/build` 的产物；发布版嵌入包后可留空）；
   - `API 地址`（默认官方，本地模拟时改）；
   - 权限最小清单 + 「打开 Token 创建页」入口；部署按钮；销毁（二次确认）；「加入已有的池」。
 - **已连接**：地址 / 池 / 本机节点 / 仲裁者 / 名册；「测试连接」「断开（退回单机）」；「销毁 coordinator
@@ -170,7 +170,35 @@ latency 字段）、已连接页的「升级 worker」按钮；这些留到后�
 2. **中继**：文档 05 说打洞失败时经 SessionDO 中继。iroh 自带中继服务器，可能无需自己在 DO 里做 WebSocket 中继；本文不涉及，建议单独评估后再决定（能省一大块工作）。
 3. **workers.dev 子域**：账号第一次使用 Workers 时需要用户注册一个子域，部署流程里无法代办，只能引导。
 4. **嵌入 worker 包的发布流程**：需要 CI 产出 WASM 并在构建 `jita` 时嵌入（`include_bytes!` 或构建脚本）；开发环境缺省时的行为见第 5 节。
-5. **Token 权限最小化**：具体需要哪些权限项，以实现时对照官方 API 文档确认的为准，并把清单写进界面。
+5. **Token 权限（已对照官方文档核实，见下）**。
+
+### 创建 API Token（逐步）
+
+**只需要一条权限：`Account` · `Workers Scripts` · `Edit`。**
+
+1. 控制台右上角头像 → **My Profile（我的个人资料）** → **API Tokens（API 令牌）** → **Create Token（创建令牌）** → 最下面「Create Custom Token / 自定义令牌」→ **Get started**。
+2. **Token name** 随便起，如 `jita-deploy`。
+3. **Permissions（权限）**：只有一行，三个下拉依次选 `Account` → `Workers Scripts` → `Edit`。
+4. **Account Resources（账号资源）**：`Include` → `Specific account` → 选你的账号。
+5. **TTL（有效期）**：建议设一两天，部署完就失效。
+6. **Continue to summary** → **Create Token**。Token 只显示一次（前缀 `cfut_`），当场复制。
+
+各接口需要的权限（官方 API 页面的 Accepted Permissions，接口页里写 `Workers Scripts Write`，控制台里这一级叫 `Edit`，是同一项）：
+
+| 调用 | 需要的权限 |
+| --- | --- |
+| 上传脚本（含 Durable Object 绑定与迁移）`PUT …/workers/scripts/{name}` | Workers Scripts Write |
+| 写 secret `PUT …/scripts/{name}/secrets` | Workers Scripts Write |
+| 启用脚本的 workers.dev `POST …/scripts/{name}/subdomain` | Workers Scripts Write |
+| 查询账号子域 `GET …/workers/subdomain` | Workers Scripts Write 或 Read 均可 |
+| 注册账号子域 `PUT …/workers/subdomain` | Workers Scripts Write |
+| 销毁脚本 `DELETE …/scripts/{name}` | Workers Scripts Write |
+| 列账号 `GET /accounts`（仅 Account ID 留空时才调用） | 官方页面没写明，**未核实** |
+
+- 所以**填了 Account ID 就只需要上面那一条**。Account ID 在控制台地址栏 `dash.cloudflare.com/<这一串>/…` 里。
+- 留空 Account ID 时程序会调 `GET /accounts`；这一项官方页面没列权限，保险起见可再加一行 `Account` · `Account Settings` · `Read`。
+- 注意：`Workers Scripts Edit` 作用于整个账号，这个 Token 能改该账号下**所有** Worker。所以用专门的 Token、设短有效期；程序自己只操作它创建的 Worker（名字前缀固定）。
+- 账号需要先有 workers.dev 子域：控制台 → Workers → 第一次使用时会让你起一个名字（由你自己完成，程序不代办）。
 
 ## 11. 实现修订记录（hy4）
 

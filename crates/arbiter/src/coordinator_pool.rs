@@ -29,6 +29,9 @@ impl Default for CoordinatorPool {
     }
 }
 
+/// 同时挂起的入池申请上限。
+const MAX_PENDING_JOINS: usize = 16;
+
 impl CoordinatorPool {
     pub fn new() -> Self {
         Self {
@@ -78,6 +81,12 @@ impl CoordinatorPool {
         }
         if public_key.is_empty() {
             bail!("缺少公钥");
+        }
+        // join 是公开入口：限制待批准请求数，避免被刷满
+        if self.registry.pending.len() >= MAX_PENDING_JOINS
+            && !self.registry.pending.contains_key(node)
+        {
+            bail!("待批准的入池请求过多，请先处理或稍后再试");
         }
         Ok(self.registry.request_join(node, public_key))
     }

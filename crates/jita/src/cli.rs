@@ -204,7 +204,7 @@ pub enum CloudCommand {
         account_id: Option<String>,
         #[arg(long)]
         worker_name: Option<String>,
-        /// worker-build 产物目录（shim.mjs + coordinator.wasm）
+        /// worker-build 产物目录（index.js + index_bg.wasm）
         #[arg(long)]
         bundle: Option<PathBuf>,
         #[arg(long)]

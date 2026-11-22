@@ -164,14 +164,14 @@ fn deploy(
         .filter(|p| p.exists());
     let Some(bundle) = bundle else {
         println!(
-            "跳过：开发环境未嵌入 worker 包。用 --bundle <目录> 指向 worker-build 产物（shim.mjs + coordinator.wasm）。"
+            "跳过：开发环境未嵌入 worker 包。用 --bundle <目录> 指向 worker-build 产物（index.js + index_bg.wasm，即 crates/worker/build）。"
         );
         return Ok(());
     };
-    let shim = std::fs::read(bundle.join("shim.mjs"))
-        .with_context(|| format!("读取 {}/shim.mjs", bundle.display()))?;
-    let wasm = std::fs::read(bundle.join("coordinator.wasm"))
-        .with_context(|| format!("读取 {}/coordinator.wasm", bundle.display()))?;
+    let index_js = std::fs::read(bundle.join("index.js"))
+        .with_context(|| format!("读取 {}/index.js", bundle.display()))?;
+    let wasm = std::fs::read(bundle.join("index_bg.wasm"))
+        .with_context(|| format!("读取 {}/index_bg.wasm", bundle.display()))?;
 
     let base = api_base(base);
     let account_id = account_id(account, &token, &base)?;
@@ -179,7 +179,7 @@ fn deploy(
     let node = node_name(node);
     let setup_token = setup_token.unwrap_or_else(random_setup_token);
     let client = CfClient::new(&token, &account_id, &base);
-    let deployed = client.deploy(&name, &shim, &wasm, &setup_token)?;
+    let deployed = client.deploy(&name, &index_js, &wasm, &setup_token)?;
 
     // 部署成功后用一次性 SETUP_TOKEN 登记第一个节点，拿到 pool_id
     let identity = load_identity(&node)?;

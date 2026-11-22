@@ -79,7 +79,7 @@ pub struct CloudUi {
     pub account_id: String,
     /// Worker 名；冒烟/多环境建议用唯一名
     pub worker_name: String,
-    /// worker-build 产物目录（shim.mjs + coordinator.wasm）。发布版嵌入包后可留空
+    /// worker-build 产物目录（index.js + index_bg.wasm）。发布版嵌入包后可留空
     pub bundle: String,
     /// 默认官方 API；本地模拟/测试时可改
     pub api_base: String,

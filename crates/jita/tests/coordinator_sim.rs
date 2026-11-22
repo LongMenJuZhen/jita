@@ -145,9 +145,27 @@ fn m3_coordinator_sim_end_to_end() -> Result<()> {
     );
     assert_eq!(v["ok"], true);
     let code = v["code"].as_str().unwrap().to_owned();
-    let (_, v) = post(&base, "/pool/approve", json!({"code": code}), None);
+    // 真实环境实测发现：approve / revoke / nodes 原先不要签名，任何人 join 后自己
+    // approve 就能进池。现在必须由名册里已批准的节点签名；verify-auth 外部不可达。
+    let (c, _) = post(&base, "/pool/approve", json!({"code": code}), None);
+    assert_eq!(c, 401, "未签名 approve 必须被拒");
+    let (c, _) = post(&base, "/pool/revoke", json!({"node": "pc"}), None);
+    assert_eq!(c, 401, "未签名 revoke 必须被拒");
+    let (c, _) = get(&base, "/pool/nodes", None);
+    assert_eq!(c, 401, "未签名读名册必须被拒");
+    let (c, _) = get(&base, "/pool/verify-auth/pc/x/1", None);
+    assert_eq!(c, 404, "verify-auth 是内部接口，外部不可达");
+    let ap = "/pool/approve";
+    let (c, v) = post(
+        &base,
+        ap,
+        json!({"code": code}),
+        Some(signed(&sk, "POST", ap, "ap1")),
+    );
+    assert_eq!(c, 200, "已批准节点签名的 approve 应通过: {v}");
     assert_eq!(v["ok"], true);
-    let (_, v) = get(&base, "/pool/nodes", None);
+    let np = "/pool/nodes";
+    let (_, v) = get(&base, np, Some(signed(&sk, "GET", np, "nodes1")));
     assert_eq!(v["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(v["setup_done"], true);
 
@@ -208,7 +226,7 @@ fn m3_coordinator_sim_end_to_end() -> Result<()> {
         None,
     );
     assert_eq!(code, 200);
-    let (code, _) = get(&fail_base, "/pool/nodes", None);
+    let (code, _) = get(&fail_base, "/health", None);
     assert_eq!(code, 503, "故障注入后应返回 503");
 
     // 7. 重启 coordinator：状态从文件恢复（模拟 DO 重启宽限）
@@ -216,7 +234,7 @@ fn m3_coordinator_sim_end_to_end() -> Result<()> {
     let _ = sim.wait();
     let mut restarted = start_sim(base_port, "secret", Some(&state), None, 0);
     wait_ready(&base)?;
-    let (_, v) = get(&base, "/pool/nodes", None);
+    let (_, v) = get(&base, np, Some(signed(&sk, "GET", np, "nodes2")));
     assert_eq!(
         v["nodes"].as_array().unwrap().len(),
         2,

@@ -163,6 +163,14 @@ fn handle(req: &mut Request, shared: &Arc<Mutex<SimState>>, options: &SimOptions
     let out = match parsed {
         CoordinatorPath::Health => serde_json::to_value(HealthReply::new(at)).unwrap(),
         CoordinatorPath::Pool { action } => {
+            if action.is_internal() {
+                return (404, serde_json::json!({"error": "未知路径"}).to_string());
+            }
+            if action.requires_auth() {
+                if let Err(e) = authenticate(req, state, at, method, &path) {
+                    return (401, serde_json::json!({"ok": false, "error": e}).to_string());
+                }
+            }
             let body = read_body(req);
             match action {
                 PoolAction::Health => serde_json::to_value(HealthReply::new(at)).unwrap(),

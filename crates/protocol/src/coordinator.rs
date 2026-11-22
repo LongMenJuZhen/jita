@@ -59,6 +59,17 @@ pub enum PoolAction {
 }
 
 impl PoolAction {
+    /// 只给 Worker 入口内部调用，外部请求一律 404（否则任何人都能烧 nonce、探测名册）。
+    pub fn is_internal(self) -> bool {
+        matches!(self, Self::VerifyAuth)
+    }
+
+    /// 必须带名册内已批准节点的签名：批准入池、吊销、读名册。
+    /// 公开的只有 health / init（SETUP_TOKEN 一次性保护）/ join（新节点还没有身份）。
+    pub fn requires_auth(self) -> bool {
+        matches!(self, Self::Approve | Self::Revoke | Self::Nodes)
+    }
+
     pub fn as_path(self) -> &'static str {
         match self {
             Self::Health => "health",

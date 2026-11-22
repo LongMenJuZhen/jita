@@ -2,9 +2,10 @@
 //!
 //! 端点依据 Cloudflare 官方 API（2026-11 核实）：
 //! - `PUT /client/v4/accounts/{account_id}/workers/scripts/{script_name}`
-//!   multipart/form-data：JSON `metadata` part + ES module part + wasm part；
-//!   metadata 里声明 `main_module`、`durable_object_namespace` bindings、
-//!   `wasm_module` binding 与 `migrations`（new_sqlite_classes）。
+//!   multipart/form-data：JSON `metadata` part + `index.js`（ES module，main_module）+
+//!   `index_bg.wasm`（同名 part，由 index.js 里的 `import ... from "./index_bg.wasm"` 引用）；
+//!   metadata 里声明 `main_module`、`durable_object_namespace` bindings 与
+//!   `migrations`（new_sqlite_classes）。产物来自 `worker-build --release`（crates/worker/build）。
 //! - `PUT .../secrets` 写 SETUP_TOKEN；`POST .../subdomain` 启用 workers.dev。
 //! - `GET .../subdomain`、`GET/DELETE .../scripts/{name}`。
 //!
@@ -129,22 +130,24 @@ impl CfClient {
         }
     }
 
-    /// 上传 Worker：multipart metadata + shim.js + wasm。
-    pub fn upload_script(&self, name: &str, shim_js: &[u8], wasm: &[u8]) -> Result<()> {
+    /// 上传 Worker：multipart metadata + index.js（ES module）+ index_bg.wasm。
+    pub fn upload_script(&self, name: &str, index_js: &[u8], wasm: &[u8]) -> Result<()> {
         let boundary = format!("jita-cf-{}", std::process::id());
         let metadata = json!({
-            "main_module": "main.js",
+            "main_module": "index.js",
             "compatibility_date": "2026-01-01",
             "bindings": [
                 {"type": "durable_object_namespace", "name": "SESSION_DO", "class_name": "SessionDo"},
-                {"type": "durable_object_namespace", "name": "POOL_DO", "class_name": "PoolDo"},
-                {"type": "wasm_module", "name": "coordinator_wasm", "part": "coordinator.wasm"}
+                {"type": "durable_object_namespace", "name": "POOL_DO", "class_name": "PoolDo"}
             ],
-            "migrations": [
-                {"tag": "v1", "new_sqlite_classes": ["SessionDo", "PoolDo"]}
-            ]
+            // 真实 API 要求 migrations 是对象（单步迁移），不是数组；
+            // 数组形式会返回 10021 "cannot unmarshal array"。
+            "migrations": {
+                "new_tag": "v1",
+                "new_sqlite_classes": ["SessionDo", "PoolDo"]
+            }
         });
-        let body = multipart(&boundary, &metadata.to_string(), shim_js, wasm);
+        let body = multipart(&boundary, &metadata.to_string(), index_js, wasm);
         let ct = format!("multipart/form-data; boundary={boundary}");
         let (code, v) = self.call::<Value>(
             "PUT",
@@ -198,11 +201,11 @@ impl CfClient {
     pub fn deploy(
         &self,
         name: &str,
-        shim_js: &[u8],
+        index_js: &[u8],
         wasm: &[u8],
         setup_token: &str,
     ) -> Result<DeployResult> {
-        self.upload_script(name, shim_js, wasm)?;
+        self.upload_script(name, index_js, wasm)?;
         self.put_setup_token(name, setup_token)?;
         self.enable_subdomain(name)?;
         let subdomain = self.subdomain()?;
@@ -234,7 +237,7 @@ impl Drop for CfClient {
     }
 }
 
-fn multipart(boundary: &str, metadata: &str, shim_js: &[u8], wasm: &[u8]) -> Vec<u8> {
+fn multipart(boundary: &str, metadata: &str, index_js: &[u8], wasm: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(
         format!(
@@ -245,17 +248,17 @@ fn multipart(boundary: &str, metadata: &str, shim_js: &[u8], wasm: &[u8]) -> Vec
     );
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"main.js\"; \
-             filename=\"main.js\"\r\nContent-Type: application/javascript+module\r\n\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"index.js\"; \
+             filename=\"index.js\"\r\nContent-Type: application/javascript+module\r\n\r\n"
         )
         .as_bytes(),
     );
-    body.extend_from_slice(shim_js);
+    body.extend_from_slice(index_js);
     body.extend_from_slice(b"\r\n");
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"coordinator.wasm\"; \
-             filename=\"coordinator.wasm\"\r\nContent-Type: application/wasm\r\n\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"index_bg.wasm\"; \
+             filename=\"index_bg.wasm\"\r\nContent-Type: application/wasm\r\n\r\n"
         )
         .as_bytes(),
     );

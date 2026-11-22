@@ -101,6 +101,24 @@ impl HttpCoordinatorClient {
         Ok(resp.body_mut().read_json::<R>()?)
     }
 
+    /// 带签名的 GET（读名册等需要已批准节点身份的接口）。
+    pub fn get_signed<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
+        let header = self.auth_header("GET", path)?;
+        let mut resp = agent()
+            .get(&self.url(path))
+            .header(AUTH_HEADER, &header)
+            .call()
+            .with_context(|| format!("GET {path}"))?;
+        if !resp.status().is_success() {
+            anyhow::bail!(
+                "{} {}",
+                resp.status().as_u16(),
+                resp.body_mut().read_to_string().unwrap_or_default()
+            );
+        }
+        Ok(resp.body_mut().read_json::<R>()?)
+    }
+
     pub fn get_public<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
         let mut resp = agent().get(&self.url(path))
             .call()
@@ -141,7 +159,7 @@ impl CoordinatorClient for HttpCoordinatorClient {
     }
 
     fn pool_nodes(&self) -> Result<PoolNodesReply> {
-        self.get_public("/pool/nodes")
+        self.get_signed("/pool/nodes")
     }
 }
 

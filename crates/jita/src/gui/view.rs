@@ -1045,7 +1045,7 @@ fn multi_node_section(state: &State) -> Element<'_, Message> {
 
         // —— 权限与准备（最小清单，不要求用户读文档）——
         col = col.push(
-            text("准备（一次性）：Workers 脚本编辑 + 读取账号；账号内需先启用 workers.dev 子域")
+            text("准备（一次性）：Token 权限只需 Account · Workers Scripts · Edit；填 Account ID 即可；账号内需先启用 workers.dev 子域")
                 .size(fs::META)
                 .color(c::TEXT_3),
         );
@@ -1098,7 +1098,7 @@ fn multi_node_section(state: &State) -> Element<'_, Message> {
             col = col.push(field(
                 "Worker 包目录（开发版必需）",
                 &cloud.bundle,
-                "含 shim.mjs + coordinator.wasm 的目录",
+                "含 index.js + index_bg.wasm 的目录",
                 Message::CloudBundle,
                 false,
                 None,
