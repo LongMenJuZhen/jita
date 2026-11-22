@@ -184,14 +184,27 @@ fn deploy(
     // 部署成功后用一次性 SETUP_TOKEN 登记第一个节点，拿到 pool_id
     let identity = load_identity(&node)?;
     let http = HttpCoordinatorClient::new(&deployed.url, &node, identity.ed25519_secret_bytes());
-    let init: PoolInitReply = http.post_public(
-        "/pool/init",
-        &PoolInitRequest {
-            setup_token,
-            node: node.clone(),
-            public_key: public_key_hex(&identity.ed25519_secret_bytes()),
-        },
-    )?;
+    let request = PoolInitRequest {
+        setup_token,
+        node: node.clone(),
+        public_key: public_key_hex(&identity.ed25519_secret_bytes()),
+    };
+    // 新启用的 workers.dev 子域要几秒到几十秒才生效，期间返回 404（error code 1042）。
+    // 真实部署实测会碰到，所以在截止时间内退避重试，而不是直接判部署失败。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let init: PoolInitReply = loop {
+        match http.post_public("/pool/init", &request) {
+            Ok(reply) => break reply,
+            Err(e) => {
+                let msg = e.to_string();
+                let propagating = msg.starts_with("404") || msg.contains("1042");
+                if !propagating || std::time::Instant::now() >= deadline {
+                    return Err(e).context("登记第一个节点（workers.dev 子域可能尚未生效）");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+        }
+    };
     if !init.ok {
         bail!("登记第一个节点失败：{}", init.error.unwrap_or_default());
     }

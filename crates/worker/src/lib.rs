@@ -108,10 +108,15 @@ impl SessionDo {
 
     async fn save(&self, arb: &LeaseArbiter, at_ms: u64) -> Result<()> {
         self.state.storage().put("lease", arb.state()).await?;
-        // 每次续约/交接后重设 alarm（TTL + DO 重启宽限）
+        // 每次续约/交接后重设 alarm（TTL + DO 重启宽限）。
+        // 注意：workers-rs 的 `set_alarm(i64)` 把整数当作「距现在的毫秒偏移」，
+        // 不是绝对时间戳。旧代码传绝对时间，alarm 被排到约 56 年后、永不触发——
+        // 真实 Cloudflare 冒烟才暴露（本地模拟不经过 DO alarm）。这里换算成偏移。
+        let deadline_ms = at_ms + LEASE_TTL_MS + DO_RESTART_GRACE_MS;
+        let offset_ms = deadline_ms.saturating_sub(now_ms());
         self.state
             .storage()
-            .set_alarm((at_ms + LEASE_TTL_MS + DO_RESTART_GRACE_MS) as i64)
+            .set_alarm(std::time::Duration::from_millis(offset_ms))
             .await?;
         Ok(())
     }
