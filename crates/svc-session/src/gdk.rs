@@ -36,7 +36,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::CancellationToken;
 
 use crate::agent::{M0Config, log_path};
 use crate::agent_runtime::AgentRuntime;
@@ -855,7 +855,7 @@ pub fn new_cancel_token() -> CancellationToken {
 
 /// 用 GDK 的 `StateMachine::run` 驱动 M0 循环。
 pub async fn run_gdk(cfg: &M0Config) -> Result<GdkReport> {
-    run_gdk_with_cancel(cfg, CancellationToken::new()).await
+    run_gdk_with_cancel_and_lease(cfg, CancellationToken::new(), None).await
 }
 
 /// 与 `run_gdk` 相同，但由调用方持有取消令牌；停止回合时取消令牌会让正在
@@ -864,10 +864,28 @@ pub async fn run_gdk_with_cancel(
     cfg: &M0Config,
     cancel: CancellationToken,
 ) -> Result<GdkReport> {
+    run_gdk_with_cancel_and_lease(cfg, cancel, None).await
+}
+
+/// 与 `run_gdk_with_cancel` 相同，并允许调用方注入真实的 `DriverLease`。
+///
+/// 依赖方向保持不变：`jita-session` 不知道 coordinator HTTP 客户端，只接收
+/// `jita-core` 的租约对象。传 `None` 时退回单机本地仲裁，行为与旧入口一致。
+pub async fn run_gdk_with_cancel_and_lease(
+    cfg: &M0Config,
+    cancel: CancellationToken,
+    delivered_lease: Option<DriverLease>,
+) -> Result<GdkReport> {
     std::fs::create_dir_all(&cfg.workspace)?;
     let path = log_path(&cfg.dir, &cfg.session_id);
-    let epoch = crate::single_device::local_epoch(&cfg.dir, &cfg.session_id)?;
-    let (log, rp) = SessionLog::open(&path, &cfg.session_id, epoch)?;
+    // 新日志的 epoch 必须与外部租约一致，否则闸门会按「租约无效」暂停外部操作。
+    // 已有日志的 epoch 由 SessionLog::open 保留；调用方按 replay 的 epoch 构造租约。
+    let default_epoch = match &delivered_lease {
+        Some(lease) => lease.status().epoch,
+        None => crate::single_device::local_epoch(&cfg.dir, &cfg.session_id)?,
+    };
+    let (log, rp) = SessionLog::open(&path, &cfg.session_id, default_epoch)?;
+    let log_epoch = log.epoch();
     let recovered_records = rp.records.len();
     let plan = recovery::plan(&rp.records)?;
 
@@ -907,9 +925,10 @@ pub async fn run_gdk_with_cancel(
     }
 
     let agent_runtime = Arc::new(AgentRuntime::new(&cfg.workspace, None));
-    // 单机完整可用：本地租约永远允许外部操作；配置 coordinator 的节点
-    // 以后只需换成 `DriverLease::start`，闸门读取的仍是同一份状态视图。
-    let driver_lease = DriverLease::local(&cfg.session_id, epoch);
+    // 未配置 coordinator 时保持单机行为：本地租约永远允许外部操作。
+    // 配置后由调用方传入背景续约的真实租约；闸门只读同一份本地状态，不联网。
+    let driver_lease = delivered_lease
+        .unwrap_or_else(|| DriverLease::local(&cfg.session_id, log_epoch));
     let external_lease = LeaseGuard::from_driver(&driver_lease, false);
     let turn_metrics = Arc::new(TurnMetrics::default());
     let runtime = Arc::new(HarnessRuntime {
@@ -1010,7 +1029,7 @@ pub async fn run_gdk_with_cancel(
     });
     let machine = StateMachine::new(steps, cancel.clone());
     let (tx, _rx) = mpsc::unbounded_channel();
-    let emitter = Emitter::new(tx, cancel);
+    let emitter = Emitter::new(tx, cancel.clone());
     machine
         .run(runtime.as_ref(), &cfg.session_id, &emitter)
         .await?;
@@ -1026,6 +1045,17 @@ pub async fn run_gdk_with_cancel(
         log.append(
             RecordKind::ClientInstruction,
             json!({ "hook": { "tool": "session.idle", "feedback": idle_fb } }),
+            |_| {},
+        )?;
+    }
+    // 文档 12 S5：停止是「当前这一步结束后停」。状态机收到取消后不再开始
+    // 新步骤；这里写一条可见的回合结束记录，方便 replay / GUI 区分正常结束与
+    // 信号停止，后续继续发消息时可从同一份日志接着跑。
+    if cancel.is_cancelled() {
+        let mut log = runtime.log.lock().unwrap();
+        log.append(
+            RecordKind::ClientInstruction,
+            json!({ "turn_stopped": { "reason": "cancelled" } }),
             |_| {},
         )?;
     }
