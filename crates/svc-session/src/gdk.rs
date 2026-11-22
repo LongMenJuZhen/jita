@@ -1101,6 +1101,7 @@ mod tests {
             browser: None,
             agent: Arc::new(AgentRuntime::new(&workspace, Some("build"))),
             external_lease: LeaseGuard::from_shared(lease.clone(), false),
+            metrics: Arc::new(TurnMetrics::default()),
         });
         let provider = HarnessToolProvider { runtime: runtime.clone() };
         let session = HarnessSession {

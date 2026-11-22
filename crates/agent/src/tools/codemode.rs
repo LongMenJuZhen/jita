@@ -349,7 +349,7 @@ mod tests {
             .find(|a| a.id == "build")
             .unwrap();
         build.permissions.push(crate::permission::PermissionRule::new(
-            "artifact_create",
+            "write",
             "*",
             crate::permission::PermissionEffect::Ask,
         ));
@@ -362,7 +362,7 @@ mod tests {
                 &json!({
                     "calls": [
                         {"tool": "read", "args": {"filePath": "ok.txt"}},
-                        {"tool": "artifact_create", "args": {"name": "ask.txt", "content": "no"}},
+                        {"tool": "write", "args": {"filePath": "ask.txt", "content": "no"}},
                     ],
                 }),
                 &ctx,
@@ -377,7 +377,7 @@ mod tests {
             "needs_human"
         );
         assert!(
-            !ctx.workspace.join(".jita/artifacts/ask.txt").exists(),
+            !ctx.workspace.join("ask.txt").exists(),
             "Ask 子调用绝不能真实执行"
         );
         let _ = std::fs::remove_dir_all(&ctx.workspace);
