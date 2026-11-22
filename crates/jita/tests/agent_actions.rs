@@ -1,15 +1,15 @@
 //! 文档 15 阶段 L：opencode 精确子工具族经 codemode 编排真实执行的端到端验收。
 //!
-//! 阶段 L 把 `worktree_*` / `artifact_*` / `automation_*` / `list_mcp_*` /
-//! `models` / `session_read` 做成真实动作（不再是返回契约/登记记录），并用
+//! 阶段 L 把 `worktree_*` / `list_mcp_*` / `models` / `session_read` 做成真实
+//! 动作（不再是返回契约/登记记录），并用
 //! `Policy.direct=false` 把它们排除出主模型工具清单（对齐 opencode：命名空间
 //! 子工具不由主模型直接调用，而经 codemode catalog 编排）。这样 0.8b 小模型
 //! 面对的核心工具集保持稳定（M0 零回归）。
 //!
 //! 本测试用 provider mock 返回一个 `codemode` 调用（direct 工具），其调用计划
-//! 编排 `artifact_create`，验证：
+//! 编排 `worktree_create`，验证：
 //! - GDK 执行 codemode → codemode 真实执行计划里的命名空间子工具（不是空转）；
-//! - 副作用真实落在工作区（artifact 文件写入）；
+//! - 副作用真实落在工作区（git worktree 目录创建）；
 //! - 会话日志的意图/完成记录与链完整。
 
 use anyhow::Result;
@@ -61,7 +61,7 @@ fn read_body(stream: &mut TcpStream) -> Result<()> {
     Ok(())
 }
 
-/// OpenAI-compatible mock：每次返回一个 `codemode` 调用，计划编排 artifact_create。
+/// OpenAI-compatible mock：每次返回一个 `codemode` 调用，计划编排 worktree_create。
 fn spawn_provider() -> Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
@@ -72,10 +72,10 @@ fn spawn_provider() -> Result<String> {
                 continue;
             }
             let arguments = serde_json::to_string(&json!({
-                "intent": "写一个 artifact",
+                "intent": "建一个 worktree",
                 "calls": [{
-                    "tool": "artifact_create",
-                    "args": {"name": "result.txt", "content": "real artifact\n"},
+                    "tool": "worktree_create",
+                    "args": {"name": "via-e2e"},
                 }],
             }))
             .unwrap();
@@ -113,7 +113,7 @@ fn spawn_provider() -> Result<String> {
     Ok(format!("http://{addr}"))
 }
 
-/// 命名空间子工具经 codemode 编排真实执行：artifact 文件真写入、链完整。
+/// 命名空间子工具经 codemode 编排真实执行：git worktree 真创建、链完整。
 #[test]
 fn namespaced_subtool_executes_via_codemode_with_real_side_effect() -> Result<()> {
     let root = tmp();
@@ -123,6 +123,22 @@ fn namespaced_subtool_executes_via_codemode_with_real_side_effect() -> Result<()
     std::fs::create_dir_all(&home)?;
     std::fs::create_dir_all(&sessions)?;
     std::fs::create_dir_all(&ws)?;
+    // worktree_create 需要真实 git 仓库与一个 HEAD。
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&ws)
+        .args(["init", "-q"])
+        .status()?
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&ws)
+        .args([
+            "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+            "--allow-empty", "-m", "init",
+        ])
+        .status()?
+        .success());
     let base = spawn_provider()?;
 
     let out = Command::new(env!("CARGO_BIN_EXE_jita"))
@@ -143,11 +159,9 @@ fn namespaced_subtool_executes_via_codemode_with_real_side_effect() -> Result<()
     );
     let report: Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(report["tool_calls"], 1, "codemode 应被真实执行：{report}");
-    let artifact = ws.join(".jita/artifacts/result.txt");
-    assert_eq!(
-        std::fs::read_to_string(&artifact)?,
-        "real artifact\n",
-        "命名空间子工具 artifact_create 的副作用应经 codemode 真实落在工作区"
+    assert!(
+        ws.join(".jita/worktrees/via-e2e").exists(),
+        "命名空间子工具 worktree_create 的副作用应经 codemode 真实落在工作区"
     );
 
     // 会话日志链完整：1 条意图 + 1 条完成记录；完成记录里含 codemode 的

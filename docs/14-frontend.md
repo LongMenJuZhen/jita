@@ -95,43 +95,27 @@ kill 掉子进程，时间线出现「已停止」，状态变「最近」。之
 
 所有高频动作都能不用鼠标完成——这也是真窗口验收用键鼠注入而不是脆弱坐标点击的前提。
 
-### 快捷键管理（Zed 风格 keymap，2026-11-21）
+### 快捷键管理（平铺表，2026-11-23 W5 精简）
 
-- **文件**：`~/.config/jita/keymap.json`（与 `provider.toml` 同目录；`JITA_KEYMAP` 可直接指定）。
-  JSON 数组，每项 `{ "context": ..., "bindings": { ... } }`：
+- **单一来源**：`gui/keys.rs` 的 `DEFAULT_BINDINGS` 是一张 `动作 → 按键` 平铺表；
+  `ACTIONS` 只保留动作 id、说明与分组。
+- **文件**：`~/.config/jita/keymap.conf`（与 `provider.toml` 同目录；`JITA_KEYMAP` 可直接指定）。
+  每行一条 `动作=按键`，`#` 开头为注释，例如：
 
-  ```json
-  [
-    { "bindings": { "secondary-shift-m": "settings.multi_node" } },
-    { "context": "Settings", "bindings": { "ctrl-alt-w": "settings.close" } },
-    { "context": "Global", "bindings": {
-        "ctrl-k ctrl-m": "settings.multi_node",
-        "secondary-shift-m": null,
-        "linux": { "ctrl-alt-p": "session.new" },
-        "macos": { "cmd-alt-p": "session.new" }
-    } }
-  ]
+  ```text
+  settings.multi_node = ctrl-alt-m
+  session.new = ctrl-shift-n
   ```
 
-- **语法**（对齐 Zed 核心子集）：
-  - **chord**：空格分隔的多键序列（`ctrl-k ctrl-m`）；修饰键 `ctrl-` / `alt-` /
-    `shift-` / `secondary-` / `cmd-`；`secondary` 在 macOS 是 `⌘`、其它平台是 `Ctrl`。
-    也兼容旧式 `+` 分隔（`ctrl+shift+k`）。
-  - **context**：`Global`（省略即此）/ `Sessions` / `Settings` / `Overlay`，
-    支持 `!`、`&&`、`||`、括号（如 `Sessions && !Overlay`）。
-  - **平台块**：`"linux"` / `"macos"` / `"windows"` 嵌套 bindings，按当前平台展开。
-  - **禁用**：`null`（与普通绑定同优先级，可压过默认）。
-  - **优先级**：同 context 下后定义者优先；context 更具体者优先；用户规则在默认规则之后。
-  - **前缀冲突**：等待 1 秒（与 Zed 一致），状态带显示 `Ctrl+K …`。
+- **语法**：单个组合键；修饰键 `ctrl-` / `alt-` / `shift-` / `secondary-` / `cmd-`，
+  `secondary` 在 macOS 是 `⌘`、其它平台是 `Ctrl`；兼容 `+` 分隔。一个按键只对应一个动作。
 - **动作 id**：`settings.open`、`settings.multi_node`、`settings.close`、`agent.select`、
   `session.new`、`session.stop`、`session.approve`、`session.reject`、`session.select_digit`、
-  `inspector.toggle`、`completion.tab`（设置页按 group 列出）。
-- **设置页**：列出每个动作的生效 chord / context / 来源（默认、用户）、`已禁用` 标记；
-  「打开 keymap.json」按钮；坏 JSON、未知 action、未知 context、真冲突（两条用户 action
-  抢同一 chord）都有红色提示。
-- **诚实边界**（相对 Zed，不支持的如实标注）：context 树（`>`）与属性（`os == ...`）、
-  `fn-`、`use_key_equivalents`、`SendKeystrokes`、动作参数、可配置 chord 超时。
-- **迁移**：旧 `shortcuts.toml` 不再读取；等价写法见上方 JSON 示例。
+  `inspector.toggle`、`completion.tab`。
+- **设置页**：按 group 列出每个动作的生效按键与来源（默认、用户）；「打开 keymap.conf」按钮；
+  坏行、无效按键与未知 action 有红色提示。
+- **已删除**：chord（多键序列与前缀等待）、context 表达式、平台块、优先级与冲突检测、
+  Zed 风格 `keymap.json` 解析。理由：与三原则无关、维护成本高。
 
 ## 5. 视觉语言
 

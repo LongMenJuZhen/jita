@@ -1,16 +1,13 @@
 //! 文档 15 阶段 L：opencode 工具族的**真实动作**与精确名对齐。
 //!
-//! 阶段 A–K 的 `opencode` / `artifact` / `automation` / `session-search` /
-//! `mcp-resource` / `mcp-events` 只是「返回元信息 / 写单个文件 / 登记一条记录」。
-//! 对照 opencode v2.3.0 源码（`packages/core/src/tool/plugin/{opencode,artifact,
-//! automation,session-search,mcp-resource,mcp-events}.ts`），这些工具其实是带
-//! 子命令的工具族。本模块把它们做成真实、可验证的本地副作用，并注册 opencode
-//! 的精确工具名（`worktree_create` / `artifact_read` / `list_mcp_resources` …）。
+//! 阶段 A–K 的 `opencode` / `session-search` / `mcp-resource` / `mcp-events`
+//! 只是「返回元信息 / 写单个文件 / 登记一条记录」。对照 opencode v2.3.0 源码
+//! （`packages/core/src/tool/plugin/{opencode,session-search,mcp-resource,
+//! mcp-events}.ts`），这些工具其实是带子命令的工具族。本模块保留可验证的本地
+//! 动作，并注册精确工具名（`worktree_create` / `list_mcp_resources` …）。
 //!
-//! 全部纯本地：worktree 走 `git worktree`（无网络/凭据），artifact/automation 走
-//! `<workspace>/.jita/` 文件 CRUD，mcp 复用现有 stdio 桥与配置。诚实边界：
-//! automation 只做登记与状态管理（真实 cron/event 调度 + LLM 触发属需常驻进程的
-//! 后续能力）；`models` 返回本地已知模型（在线 models.dev 目录需网络，离线明确标注）。
+//! 全部纯本地：worktree 走 `git worktree`（无网络/凭据），mcp 复用现有 stdio 桥
+//! 与配置；`models` 返回本地已知模型（在线 models.dev 目录需网络，离线明确标注）。
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -42,7 +39,7 @@ impl Tool for FnTool {
         self.action
     }
     /// 文档 15 阶段 L：这些是 opencode 命名空间/codemode 子工具（`Policy.direct=false`），
-    /// 不直接暴露给主模型（否则 0.8b 小模型面对 49 个工具不再产生 tool_call）。
+    /// 不直接暴露给主模型（否则 0.8b 小模型面对过多工具不再产生 tool_call）。
     /// 仍可通过 codemode catalog、按名字调用、CLI 全量清单访问。
     fn direct(&self) -> bool {
         false
@@ -200,186 +197,6 @@ fn act_worktree_remove(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
     )
 }
 
-// ---------------------------------------------------------------- artifact
-// opencode `tool/plugin/artifact.ts:74/98/114/137`。目录沿用阶段 A–K 的
-// `<workspace>/.jita/artifacts/`，新增 read/update/delete 真实 CRUD。
-
-fn artifacts_dir(ctx: &ToolContext) -> Result<PathBuf> {
-    let dir = ctx.workspace.join(".jita").join("artifacts");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn artifact_path(args: &Value, ctx: &ToolContext) -> Result<(String, PathBuf)> {
-    let name = arg_str(args, "name")?.to_owned();
-    safe_name(&name)?;
-    Ok((name.clone(), artifacts_dir(ctx)?.join(name)))
-}
-
-fn act_artifact_create(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let (name, path) = artifact_path(args, ctx)?;
-    let content = arg_str(args, "content")?;
-    std::fs::write(&path, content)?;
-    let p = path.display().to_string();
-    ok(
-        "artifact_create",
-        json!({ "name": name, "path": p, "bytes": content.len() }),
-        format!("已创建 artifact {name} → {p}"),
-    )
-}
-
-fn act_artifact_read(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let (name, path) = artifact_path(args, ctx)?;
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("artifact {name} 不存在：{}", path.display()))?;
-    ok(
-        "artifact_read",
-        json!({ "name": name, "content": content, "bytes": content.len() }),
-        content,
-    )
-}
-
-fn act_artifact_update(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let (name, path) = artifact_path(args, ctx)?;
-    anyhow::ensure!(path.exists(), "artifact {name} 不存在，不能 update");
-    let content = arg_str(args, "content")?;
-    std::fs::write(&path, content)?;
-    ok(
-        "artifact_update",
-        json!({ "name": name, "bytes": content.len(), "updated": true }),
-        format!("已更新 artifact {name}"),
-    )
-}
-
-fn act_artifact_delete(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let (name, path) = artifact_path(args, ctx)?;
-    let existed = path.exists();
-    if existed {
-        std::fs::remove_file(&path)?;
-    }
-    ok(
-        "artifact_delete",
-        json!({ "name": name, "deleted": existed }),
-        format!(
-            "{} artifact {name}",
-            if existed { "已删除" } else { "不存在，无需删除" }
-        ),
-    )
-}
-
-// ---------------------------------------------------------------- automation
-// opencode `tool/plugin/automation.ts:90/102/119/132/146` 的 create/list/
-// pause/resume/delete。状态落 `<workspace>/.jita/automations/<name>.json`。
-// 诚实边界：这里做登记与 enabled 状态机；真实 cron/event 调度与 LLM 触发
-// 需要常驻进程，属后续能力（文档标注）。
-
-fn automations_dir(ctx: &ToolContext) -> Result<PathBuf> {
-    let dir = ctx.workspace.join(".jita").join("automations");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn automation_path(args: &Value, ctx: &ToolContext) -> Result<(String, PathBuf)> {
-    let name = arg_str(args, "name")?.to_owned();
-    safe_name(&name)?;
-    Ok((name.clone(), automations_dir(ctx)?.join(format!("{name}.json"))))
-}
-
-fn load_automation(path: &Path) -> Result<Value> {
-    let text = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&text)?)
-}
-
-fn write_automation(path: &Path, v: &Value) -> Result<()> {
-    std::fs::write(path, serde_json::to_string_pretty(v)?)?;
-    Ok(())
-}
-
-fn act_automation_create(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let (name, path) = automation_path(args, ctx)?;
-    anyhow::ensure!(!path.exists(), "automation {name} 已存在");
-    let record = json!({
-        "name": name,
-        "schedule": arg_opt_str(args, "schedule", ""),
-        "prompt": arg_opt_str(args, "prompt", ""),
-        "enabled": true,
-    });
-    write_automation(&path, &record)?;
-    ok(
-        "automation_create",
-        record,
-        format!("已创建 automation {name}（enabled）"),
-    )
-}
-
-fn act_automation_list(_args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let dir = automations_dir(ctx)?;
-    let mut items = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("json") {
-                if let Ok(mut v) = load_automation(&p) {
-                    // 兼容阶段 A–K 的 AutomationTool（无 enabled 字段）：默认 true。
-                    if v.get("enabled").is_none() {
-                        if let Some(m) = v.as_object_mut() {
-                            m.insert("enabled".into(), json!(true));
-                        }
-                    }
-                    items.push(v);
-                }
-            }
-        }
-    }
-    items.sort_by(|a, b| {
-        a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
-    });
-    ok(
-        "automation_list",
-        json!({ "automations": items, "count": items.len() }),
-        format!("共 {} 个 automation", items.len()),
-    )
-}
-
-fn set_enabled(args: &Value, ctx: &ToolContext, enabled: bool, verb: &str) -> Result<ToolResult> {
-    let (name, path) = automation_path(args, ctx)?;
-    let mut v = load_automation(&path)
-        .with_context(|| format!("automation {name} 不存在：{}", path.display()))?;
-    if let Some(m) = v.as_object_mut() {
-        m.insert("enabled".into(), json!(enabled));
-    }
-    write_automation(&path, &v)?;
-    ok(
-        &format!("automation_{verb}"),
-        json!({ "name": name, "enabled": enabled }),
-        format!("已{verb} automation {name}"),
-    )
-}
-
-fn act_automation_pause(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    set_enabled(args, ctx, false, "pause")
-}
-
-fn act_automation_resume(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    set_enabled(args, ctx, true, "resume")
-}
-
-fn act_automation_delete(args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
-    let (name, path) = automation_path(args, ctx)?;
-    let existed = path.exists();
-    if existed {
-        std::fs::remove_file(&path)?;
-    }
-    ok(
-        "automation_delete",
-        json!({ "name": name, "deleted": existed }),
-        format!(
-            "{} automation {name}",
-            if existed { "已删除" } else { "不存在，无需删除" }
-        ),
-    )
-}
-
 // ---------------------------------------------------------------- mcp 精确名
 // opencode `tool/plugin/mcp-resource.ts:19/49`、`mcp-events.ts:35`。
 
@@ -512,82 +329,6 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
             act_worktree_remove,
         ),
         mk(
-            "artifact_create",
-            "创建 artifact（写入 .jita/artifacts/<name>）",
-            "artifact_create",
-            schema(
-                json!({ "name": {"type": "string"}, "content": {"type": "string"} }),
-                &["name", "content"],
-            ),
-            act_artifact_create,
-        ),
-        mk(
-            "artifact_read",
-            "读取 artifact 内容",
-            "artifact_read",
-            schema(json!({ "name": {"type": "string"} }), &["name"]),
-            act_artifact_read,
-        ),
-        mk(
-            "artifact_update",
-            "更新已存在的 artifact（覆盖写）",
-            "artifact_update",
-            schema(
-                json!({ "name": {"type": "string"}, "content": {"type": "string"} }),
-                &["name", "content"],
-            ),
-            act_artifact_update,
-        ),
-        mk(
-            "artifact_delete",
-            "删除 artifact",
-            "artifact_delete",
-            schema(json!({ "name": {"type": "string"} }), &["name"]),
-            act_artifact_delete,
-        ),
-        mk(
-            "automation_create",
-            "创建 automation（登记 schedule/prompt，enabled）",
-            "automation_create",
-            schema(
-                json!({
-                    "name": {"type": "string"},
-                    "schedule": {"type": "string"},
-                    "prompt": {"type": "string"}
-                }),
-                &["name"],
-            ),
-            act_automation_create,
-        ),
-        mk(
-            "automation_list",
-            "列出全部 automation 及其 enabled 状态",
-            "automation_list",
-            schema(json!({}), &[]),
-            act_automation_list,
-        ),
-        mk(
-            "automation_pause",
-            "暂停 automation（enabled=false）",
-            "automation_pause",
-            schema(json!({ "name": {"type": "string"} }), &["name"]),
-            act_automation_pause,
-        ),
-        mk(
-            "automation_resume",
-            "恢复 automation（enabled=true）",
-            "automation_resume",
-            schema(json!({ "name": {"type": "string"} }), &["name"]),
-            act_automation_resume,
-        ),
-        mk(
-            "automation_delete",
-            "删除 automation",
-            "automation_delete",
-            schema(json!({ "name": {"type": "string"} }), &["name"]),
-            act_automation_delete,
-        ),
-        mk(
             "list_mcp_resources",
             "列出已配置 MCP server 暴露的资源",
             "list_mcp_resources",
@@ -648,81 +389,6 @@ mod tests {
 
     fn reg_exec(name: &str, args: &Value, ctx: &ToolContext) -> ToolResult {
         Registry::all().execute(name, args, ctx).unwrap()
-    }
-
-    #[test]
-    fn artifact_full_crud_is_real() {
-        let dir = tmp();
-        let ctx = ToolContext::new(dir.clone());
-        let c = reg_exec(
-            "artifact_create",
-            &json!({ "name": "a.txt", "content": "hello" }),
-            &ctx,
-        );
-        assert_eq!(c.structured["bytes"], 5);
-        assert!(dir.join(".jita/artifacts/a.txt").exists());
-
-        let r = reg_exec("artifact_read", &json!({ "name": "a.txt" }), &ctx);
-        assert_eq!(r.structured["content"], "hello");
-
-        reg_exec(
-            "artifact_update",
-            &json!({ "name": "a.txt", "content": "world!!" }),
-            &ctx,
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(".jita/artifacts/a.txt")).unwrap(),
-            "world!!"
-        );
-
-        let d = reg_exec("artifact_delete", &json!({ "name": "a.txt" }), &ctx);
-        assert_eq!(d.structured["deleted"], true);
-        assert!(!dir.join(".jita/artifacts/a.txt").exists());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn artifact_name_rejects_traversal() {
-        let dir = tmp();
-        let ctx = ToolContext::new(dir.clone());
-        assert!(Registry::all()
-            .execute(
-                "artifact_read",
-                &json!({ "name": "../etc/passwd" }),
-                &ctx,
-            )
-            .is_err());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn automation_lifecycle_persists_enabled_state() {
-        let dir = tmp();
-        let ctx = ToolContext::new(dir.clone());
-        reg_exec(
-            "automation_create",
-            &json!({ "name": "daily", "schedule": "0 9 * * *", "prompt": "sum" }),
-            &ctx,
-        );
-        let l = reg_exec("automation_list", &json!({}), &ctx);
-        assert_eq!(l.structured["count"], 1);
-        assert_eq!(l.structured["automations"][0]["enabled"], true);
-
-        reg_exec("automation_pause", &json!({ "name": "daily" }), &ctx);
-        let l = reg_exec("automation_list", &json!({}), &ctx);
-        assert_eq!(l.structured["automations"][0]["enabled"], false);
-
-        reg_exec("automation_resume", &json!({ "name": "daily" }), &ctx);
-        let l = reg_exec("automation_list", &json!({}), &ctx);
-        assert_eq!(l.structured["automations"][0]["enabled"], true);
-
-        let d = reg_exec("automation_delete", &json!({ "name": "daily" }), &ctx);
-        assert_eq!(d.structured["deleted"], true);
-        assert_eq!(
-            reg_exec("automation_list", &json!({}), &ctx).structured["count"],
-            0
-        );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

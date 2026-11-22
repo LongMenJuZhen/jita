@@ -80,13 +80,6 @@ fn status_band(state: &State) -> Element<'_, Message> {
     let label = text(node_label).size(fs::SMALL).color(c::TEXT_2);
 
     let mut band_row = row![dot, label].spacing(sp::S2).align_y(Alignment::Center);
-    if let Some(hint) = &state.chord_hint {
-        band_row = band_row.push(
-            text(format!("{hint} …"))
-                .size(fs::META)
-                .color(c::ACCENT),
-        );
-    }
     band_row = band_row.push(Space::new().width(Length::Fill));
     band_row = band_row.push(
         text(if state.configured() {
@@ -721,7 +714,7 @@ fn settings_card(state: &State) -> Element<'_, Message> {
     let tabs = [
         (SettingsTab::Provider, "模型提供方", "本机端点、模型与提示词"),
         (SettingsTab::Cloud, "多机 · Cloudflare", "coordinator、部署与节点池"),
-        (SettingsTab::Shortcuts, "快捷键", "Zed 风格 keymap.json"),
+        (SettingsTab::Shortcuts, "快捷键", "平铺按键表与 keymap.conf"),
         (SettingsTab::About, "关于", "版本与本机路径"),
     ];
     let query = state.settings_search.trim().to_lowercase();
@@ -817,20 +810,20 @@ fn settings_card(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-/// 快捷键分类：keymap 路径、错误/冲突、按动作列出 chord/context/来源。
+/// 快捷键分类：一张平铺的动作 → 按键表与用户覆盖文件。
 fn shortcuts_section(state: &State) -> Element<'_, Message> {
     let mut col = column![
         row![
             text("快捷键").size(fs::DISPLAY).color(c::TEXT_1),
             Space::new().width(Length::Fill),
-            button(text("打开 keymap.json").size(fs::META))
+            button(text("打开 keymap.conf").size(fs::META))
                 .on_press(Message::OpenKeymap)
                 .style(outline_button)
                 .padding([sp::S1, sp::S2]),
         ]
         .align_y(Alignment::Center),
         text(format!(
-            "Zed 风格：{}（JSON 数组；context / 空格分隔 chord / null 禁用 / linux|macos|windows 平台块）",
+            "{}（每行一条 动作=按键，# 开头为注释）",
             crate::gui::keys::KeyMap::path().display()
         ))
         .size(fs::META)
@@ -848,115 +841,38 @@ fn shortcuts_section(state: &State) -> Element<'_, Message> {
                 .color(c::DANGER),
         );
     }
-    if !state.keys.unknown_contexts.is_empty() {
-        col = col.push(
-            text(format!(
-                "未知 context：{}（支持 Global / Sessions / Settings / Overlay）",
-                state.keys.unknown_contexts.join(", ")
-            ))
-            .size(fs::META)
-            .color(c::DANGER),
-        );
-    }
-    let conflicts = state.keys.conflicts();
-    if !conflicts.is_empty() {
-        let name = |i: usize| {
-            state
-                .keys
-                .rules
-                .get(i)
-                .map(|r| {
-                    let act = r
-                        .action
-                        .as_deref()
-                        .and_then(crate::gui::keys::action)
-                        .map(|a| a.description)
-                        .unwrap_or("禁用");
-                    format!("{act} ({})", r.chord.label())
-                })
-                .unwrap_or_default()
-        };
-        let list = conflicts
-            .iter()
-            .map(|c| format!("{} ↔ {}", name(c.first), name(c.second)))
-            .collect::<Vec<_>>()
-            .join("；");
-        col = col.push(
-            text(format!("⚠ 快捷键冲突：{list}"))
-                .size(fs::META)
-                .color(c::DANGER),
-        );
-    }
-
-    let disabled: Vec<_> = state
-        .keys
-        .rules
-        .iter()
-        .filter(|r| r.action.is_none())
-        .collect();
-    if !disabled.is_empty() {
-        col = col.push(Space::new().height(sp::S2));
-        col = col.push(text("已禁用（null）").size(fs::SMALL).color(c::TEXT_2));
-        for r in disabled {
-            col = col.push(
-                row![
-                    text(r.chord.label()).size(fs::META).color(c::TEXT_2),
-                    Space::new().width(Length::Fill),
-                    text(r.context_label()).size(fs::META).color(c::TEXT_3),
-                ]
-                .align_y(Alignment::Center),
-            );
-        }
-    }
 
     for (group, actions) in crate::gui::keys::grouped_actions() {
         col = col.push(Space::new().height(sp::S2));
         col = col.push(text(group).size(fs::SMALL).color(c::TEXT_2));
         for a in actions {
-            let rules = state.keys.rules_for(a.id);
+            let bindings = state.keys.bindings_for(a.id);
             let mut line = row![
                 text(a.description).size(fs::SMALL).color(c::TEXT_1),
                 Space::new().width(Length::Fill),
             ]
             .align_y(Alignment::Center);
-            if rules.is_empty() {
+            if bindings.is_empty() {
                 line = line.push(text("未绑定").size(fs::META).color(c::TEXT_3));
             } else if a.id == "session.select_digit" {
                 line = line.push(text("Alt+1 … Alt+9").size(fs::META).color(c::TEXT_2));
             } else {
-                let mut seen = std::collections::BTreeSet::new();
-                let mut labels = Vec::new();
-                for rule in rules.iter().rev() {
-                    if rule.action.is_none() {
-                        continue;
-                    }
-                    let key = (rule.chord.label(), rule.context_label());
-                    if !seen.insert(key.clone()) {
-                        continue;
-                    }
-                    let src = if rule.source == crate::gui::keys::Source::User {
-                        "用户"
-                    } else {
-                        "默认"
-                    };
-                    let disabled = state.keys.is_disabled(rule);
-                    labels.push(format!(
-                        "{} [{}] {}{}",
-                        key.0,
-                        key.1,
-                        src,
-                        if disabled { " · 已禁用" } else { "" }
-                    ));
-                }
-                if labels.is_empty() {
-                    line = line.push(text("未绑定").size(fs::META).color(c::TEXT_3));
-                } else {
-                    line = line.push(
-                        text(labels.join("  /  "))
-                            .size(fs::META)
-                            .color(c::TEXT_2),
-                    );
-                }
+                let labels: Vec<String> = bindings
+                    .iter()
+                    .map(|b| {
+                        let src = if b.source == crate::gui::keys::Source::User {
+                            "用户"
+                        } else {
+                            "默认"
+                        };
+                        format!("{} [{src}]", b.shortcut.label())
+                    })
+                    .collect();
+                line = line.push(
+                    text(labels.join("  /  "))
+                        .size(fs::META)
+                        .color(c::TEXT_2),
+                );
             }
             col = col.push(line);
         }
@@ -985,7 +901,7 @@ fn about_section(state: &State) -> Element<'_, Message> {
         .size(fs::META)
         .color(c::TEXT_3),
         text(format!(
-            "keymap.json：{}",
+            "keymap.conf：{}",
             crate::gui::keys::KeyMap::path().display()
         ))
         .size(fs::META)

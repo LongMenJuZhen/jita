@@ -27,7 +27,6 @@ cargo run -- agent subtask list --dir DIR      # task 工具登记的子任务�
 cargo run -- agent title --session S --dir DIR --model   # 用真实模型生成会话标题
 cargo run -- agent config                                  # config.toml 解析结果 + 实际生效的 instructions
 cargo run -- agent tools                                   # 全部工具（含精确名 + 主模型可见/命名空间分类）
-cargo run -- agent share --session S --dir DIR --format html  # 导出会话日志为本地 HTML/JSON
 JITA_INSTRUCTION_CLAUDE=0 cargo run -- agent config       # 关闭 CLAUDE.md 回退（只用 AGENTS.md）
 cargo build -p jita --no-default-features   # 无图形依赖的构建（服务器 / 容器）
 ```
@@ -46,22 +45,20 @@ instructions：逐级发现 `AGENTS.md`（同目录优先于 `CLAUDE.md`，后�
 持久化批准），路径动作会展开 `~` / `$HOME`。
 
 工具族（阶段 L）：`worktree_create/list/remove`（真实 `git worktree`）、
-`artifact_create/read/update/delete`、`automation_create/list/pause/resume/delete`、
 `list_mcp_resources`/`read_mcp_resource`/`list_mcp_events`、`models`、`session_read`
 都是真实动作，且注册了 opencode 精确名。这些命名空间子工具 `direct=false`，不直接暴露给
 主模型（避免撑大小模型工具集），由 `codemode` 编排或按名调用；`codemode` 会真实执行调用
 计划并把副作用结果写进会话日志。`jita agent tools` 的 `model_visible`/`namespaced`
 字段可核对分流。
 
-工具输出与会话导出（阶段 M）：`config.toml` 的 `[tool_output] max_bytes` 控制截断阈值，
-大输出被截断时完整内容落盘到会话目录 `tool-output/`、结果里给出 `output_path` 可回读；
-`jita agent share --session S --dir DIR --format html|json` 把会话日志导出成本地
-HTML/JSON 文件（自包含、明确不上传云端）。命令模板支持 `$1..$N`（最后一个吞并剩余参数）、
-无占位符时自动追加输入。
+工具输出（阶段 M）：`config.toml` 的 `[tool_output] max_bytes` 控制截断阈值，
+大输出被截断时完整内容落盘到会话目录 `tool-output/`、结果里给出 `output_path` 可回读。
+命令模板支持 `$1..$N`（最后一个吞并剩余参数）、无占位符时自动追加输入。
 
 agent 配置：`~/.config/jita/config.toml`（或 `JITA_CONFIG_DIR`）与项目 `.jita/config.toml`
 合并，支持内联 agents/命令、额外 instructions/skills/references、全局权限、default_agent、
-写后格式化 formatter（26 个内置格式化器 + 条件启用 + `environment`）、LSP servers；
+写后格式化 formatter（内置 `gofmt`/`prettier`/`ruff`/`rustfmt`，命令存在即用，
+可用 `config.formatter` 覆盖）、LSP servers；
 `jita agent config` 查看解析结果。外部语言服务器二进制
 （rust-analyzer 等）与格式化器需本机安装，未配置时明确报错。
 

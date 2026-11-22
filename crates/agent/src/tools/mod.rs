@@ -17,7 +17,6 @@ use crate::permission::{PermissionEffect, PermissionGate, evaluate, expand_home,
 pub mod actions;
 pub mod codemode;
 pub mod fs;
-pub mod media;
 pub mod meta;
 pub mod shell;
 pub mod web;
@@ -201,7 +200,7 @@ pub trait Tool: Send + Sync {
         self.name()
     }
     /// 是否直接暴露给主模型（对齐 opencode `core/tool.ts` 的 `Policy.direct`）。
-    /// 命名空间 / codemode 子工具（worktree_create、artifact_read、
+    /// 命名空间 / codemode 子工具（worktree_create、
     /// list_mcp_resources…）返回 false：不进主模型的 tools 清单，但仍可通过
     /// codemode 编排、按名字调用（Registry::get/execute）与 CLI 全量查看。
     /// 这样小模型面对的核心工具集保持稳定，同时精确子工具不丢失。
@@ -247,13 +246,9 @@ impl Registry {
             Arc::new(meta::TaskTool),
             Arc::new(meta::SkillTool),
             Arc::new(meta::SessionSearchTool),
-            Arc::new(meta::ArtifactTool),
-            Arc::new(meta::AutomationTool),
             Arc::new(meta::OpencodeTool),
             Arc::new(meta::McpResourceTool),
             Arc::new(meta::McpEventsTool),
-            Arc::new(media::ImageGenerateTool),
-            Arc::new(media::VideoGenerateTool),
             Arc::new(codemode::CodeModeTool),
             Arc::new(crate::lsp::LspDiagnosticsTool),
         ];
@@ -268,9 +263,6 @@ impl Registry {
         reg.alias("todoread", "todo-read");
         reg.alias("bash", "shell");
         reg.alias("subagent", "task");
-        // 文档 15 阶段 L：opencode 精确工具名 → jita 规范名。
-        reg.alias("experimental_image_generate", "image-generate");
-        reg.alias("experimental_video_generate", "video-generate");
         reg
     }
 
@@ -316,8 +308,8 @@ impl Registry {
 
     /// 文档 15 阶段 L：给**主模型**的工具定义——只含 `direct()` 工具，
     /// 再按 agent 权限过滤（对齐 opencode `core/tool.ts` 的 `Policy.direct` +
-    /// `snapshot(permissions)`）。命名空间/codemode 子工具（worktree_create、
-    /// artifact_read…）不进这里，因此小模型面对的核心工具集保持稳定；
+    /// `snapshot(permissions)`）。命名空间/codemode 子工具（worktree_create…）
+    /// 不进这里，因此小模型面对的核心工具集保持稳定；
     /// 它们改由 codemode catalog 编排或按名字调用。
     pub fn model_descriptors(&self, agent: &AgentInfo) -> Vec<ToolDescriptor> {
         self.tools
@@ -520,8 +512,8 @@ mod tests {
         for expected in [
             "read", "write", "edit", "patch", "glob", "grep", "shell", "webfetch",
             "websearch", "todo", "todo-read", "question", "task", "skill",
-            "session-search", "file-diff", "artifact", "automation", "opencode",
-            "mcp-resource", "mcp-events", "image-generate", "video-generate", "codemode",
+            "session-search", "file-diff", "opencode",
+            "mcp-resource", "mcp-events", "codemode",
             "write_file", "todowrite", "todoread", "bash", "subagent",
         ] {
             assert!(names.contains(&expected.to_owned()), "缺少工具 {expected}");
@@ -541,8 +533,6 @@ mod tests {
             "worktree_create",
             "worktree_list",
             "worktree_remove",
-            "artifact_read",
-            "automation_pause",
             "list_mcp_resources",
             "models",
         ] {

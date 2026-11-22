@@ -118,19 +118,6 @@ pub enum AgentCommand {
     },
     /// 打印解析后的 config.toml（文档 15 阶段 H）
     Config,
-    /// 把会话日志导出成本地 HTML/JSON（文档 15 阶段 M，纯本地，不上传云端）
-    Share {
-        #[arg(long)]
-        session: String,
-        #[arg(long)]
-        dir: PathBuf,
-        /// 导出格式：html / json
-        #[arg(long, default_value = "html")]
-        format: String,
-        /// 输出文件（默认 <dir>/<session>.share.<format>）
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
 }
 
 #[derive(Subcommand)]
