@@ -190,6 +190,17 @@ pub fn kickoff_prompt() -> String {
 /// 构造 goose-providers 的 OpenAI-compatible Provider。
 /// `supports_streaming(false)` 让它走普通 JSON 响应（非 SSE），
 /// 便于本地 mock 端点与不强制流式的兼容厂商。
+/// OpenCode Go 要求每个会话带稳定的 `x-opencode-session`，否则拒绝路由
+/// （真实调用实测：`MissingSessionID`）。按 jita 会话 id 生成，同一会话各回合不变，
+/// 便于网关侧做缓存。
+pub fn session_headers(base_url: &str, session_id: &str) -> Vec<(String, String)> {
+    if base_url.contains("opencode.ai") {
+        vec![("x-opencode-session".into(), format!("ses_jita_{session_id}"))]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn build_provider(
     cfg: &ProviderConfig,
     requests: Arc<AtomicU64>,
@@ -215,8 +226,23 @@ pub fn build_provider(
     }
     // 每次真正发 HTTP 请求时累加（含 goose 内部重试），指标因此能和
     // mock 端点实际收到的请求数一一对齐。
+    // 自定义请求头（agent 配置的 headers、OpenCode 的会话头等）在这里逐个加上，
+    // 不依赖上游 provider 是否读取 ModelConfig.request_headers。
+    let extra_headers: Vec<(String, String)> = cfg
+        .request_headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     client = client.with_request_builder(Arc::new(move |request| {
         requests.fetch_add(1, Ordering::Relaxed);
+        // 用自己的 user agent 标识身份（OpenCode 等网关要求，不要冒充通用 SDK）
+        let mut request = request.header(
+            "user-agent",
+            concat!("jita/", env!("CARGO_PKG_VERSION")),
+        );
+        for (k, v) in &extra_headers {
+            request = request.header(k.as_str(), v.as_str());
+        }
         Ok(request)
     }));
     let provider = OpenAiProviderBuilder::new(client)
@@ -541,6 +567,16 @@ impl Inference<crate::gdk::HarnessSession, ConversationEffect> for ProviderInfer
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn opencode_gets_stable_session_header_others_do_not() {
+        let h = session_headers("https://opencode.ai/inference/go/openai", "s1");
+        assert_eq!(h, vec![("x-opencode-session".to_owned(), "ses_jita_s1".to_owned())]);
+        // 同一会话各回合不变
+        assert_eq!(h, session_headers("https://opencode.ai/inference/go/openai", "s1"));
+        assert!(session_headers("http://127.0.0.1:11434", "s1").is_empty());
+    }
+
     use super::*;
 
     #[test]

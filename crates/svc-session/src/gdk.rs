@@ -973,6 +973,9 @@ pub async fn run_gdk_with_cancel(
         pcfg.temperature = ov.temperature;
         pcfg.top_p = ov.top_p;
         pcfg.request_headers = ov.headers.clone();
+        for (k, v) in crate::provider::session_headers(&pcfg.base_url, &cfg.session_id) {
+            pcfg.request_headers.entry(k).or_insert(v);
+        }
         pcfg.request_body = ov.body.clone();
         // 文档 15 阶段 I：把域化 hooks（model 域）与运行时自动压缩
         // 一起接进真实模型推理（只在请求边界折叠，不动会话日志）。
