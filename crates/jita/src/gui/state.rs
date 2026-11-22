@@ -118,6 +118,9 @@ pub struct State {
     pub running_sessions: HashSet<String>,
     /// 已收到 StopTurn、还在 15 秒宽限窗口里的会话。
     pub stopping_sessions: HashSet<String>,
+    /// 当前按住的修饰键：Ctrl 组合键（如 Ctrl+.）在输入框里会被当成字符插入，
+    /// 按住 Ctrl（且没有 Alt，避开 AltGr）时忽略输入框的文字变化。
+    pub modifiers: keyboard::Modifiers,
     /// 所有会话里仍待人工处理的项；侧栏「需要你处理」直接消费这份列表。
     pub pending: Vec<PendingHuman>,
     /// 当前会话的速度指标，直接取日志里的最后一条快照。
@@ -221,6 +224,7 @@ impl State {
             timeline,
             running_sessions,
             stopping_sessions,
+            modifiers: keyboard::Modifiers::default(),
             pending,
             metrics,
             degraded,
@@ -465,6 +469,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::Event(event) => handle_event(state, event),
         Message::Draft(text) => {
+            if shortcut_echo(state, &text) {
+                // Ctrl+符号 是快捷键，不是输入（iced 的输入框会把 Ctrl+. 插成 "."）。
+                return Task::none();
+            }
             state.slash_hint = text.starts_with('/');
             state.draft = text.clone();
             let mentions = mention_candidates(state, &text);
@@ -1146,7 +1154,34 @@ fn show_window() -> Task<Message> {
     })
 }
 
+/// 按住 Ctrl（无 Alt，避开 AltGr）时输入框只多出一个标点：这是 Ctrl+符号 快捷键
+/// 被输入框当成文字插入的回声，应丢弃。粘贴（Ctrl+V）、Ctrl+退格等不受影响。
+fn shortcut_echo(state: &State, text: &str) -> bool {
+    if !state.modifiers.command() || state.modifiers.alt() {
+        return false;
+    }
+    if text.chars().count() != state.draft.chars().count() + 1 {
+        return false;
+    }
+    let mut old = state.draft.chars().peekable();
+    let mut inserted = None;
+    for c in text.chars() {
+        if inserted.is_none() && old.peek() != Some(&c) {
+            inserted = Some(c);
+            continue;
+        }
+        if old.next() != Some(c) {
+            return false;
+        }
+    }
+    inserted.is_some_and(|c| c.is_ascii_punctuation())
+}
+
 fn handle_event(state: &mut State, event: iced::Event) -> Task<Message> {
+    if let iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = &event {
+        state.modifiers = *modifiers;
+        return Task::none();
+    }
     let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return Task::none();
     };

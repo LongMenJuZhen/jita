@@ -80,7 +80,23 @@ fn app_subscription(state: &State) -> Subscription<Message> {
             watch_sessions,
         ),
         iced::window::close_requests().map(Message::WindowCloseRequested),
-        iced::event::listen().map(Message::Event),
+        // 默认的 listen 只收没被控件捕获的事件；输入框聚焦时 Ctrl+. 会被它当成
+        // 文字捕获，快捷键就失效（kwin 验收 S5）。修饰键变化和带 Ctrl 的按键
+        // 无论是否被捕获都转给快捷键处理。
+        iced::event::listen_with(|event, status, _window| {
+            use iced::keyboard;
+            match &event {
+                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => Some(event),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. })
+                    if modifiers.command() =>
+                {
+                    Some(event)
+                }
+                _ if status == iced::event::Status::Ignored => Some(event),
+                _ => None,
+            }
+        })
+        .map(Message::Event),
     ])
 }
 
