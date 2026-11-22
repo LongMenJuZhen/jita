@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod coordinator;
+pub mod ops;
 
 /// 客户端通知（文档 05）：正文只写事件类型，不带会话内容。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +143,10 @@ pub struct Record {
     pub seq: Seq,
     pub epoch: Epoch,
     pub session_id: String,
+    /// 父会话 id；MVP 只记录父子关系，不做并行调度。
+    /// 旧日志没有该字段时按 `None` 读取，已有记录格式不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     pub ts_unix_ms: u64,
     pub kind: RecordKind,
     pub payload: serde_json::Value,
@@ -172,6 +177,7 @@ impl Record {
             seq,
             epoch,
             session_id: session_id.to_owned(),
+            parent: None,
             ts_unix_ms,
             kind,
             payload,
