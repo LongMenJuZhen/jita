@@ -386,8 +386,9 @@ impl NodeHandle {
                         || payload.get("external_paused").is_some()
                         || payload.get("replica_absent").is_some()
                         || payload.get("client_instruction").is_some()
+                        || payload.get("session_created").is_some()
                     {
-                        // 降级 / 外部暂停由顶栏芯片表达；内部下发指令不占时间线。
+                        // 降级 / 外部暂停由顶栏芯片表达；内部下发指令、会话元数据不占时间线。
                     } else {
                         rows.push(TimelineRow::Instruction(compact(&payload.to_string())));
                     }

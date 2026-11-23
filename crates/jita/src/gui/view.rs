@@ -1,5 +1,9 @@
-//! 视图：状态带 / 会话轨道 / 时间线 / 细节抽屉 / composer / 浮层。
+//! 视图：侧栏 / 会话顶栏 / 时间线 / 细节抽屉 / composer / 浮层。
 //! 组件样式只从 `theme` 取值。
+//!
+//! 布局（文档 09）：左侧栏贯穿全高（本机与池状态、新会话、会话分组、节点列表、设置）；
+//! 主区只有一个正文列（最宽 760，居中），顶栏、时间线、输入框都对齐到这一列。
+//! 每个动作只有一个入口：新会话在侧栏，停止在会话顶栏，模型与 agent 在输入框下方。
 
 use iced::widget::{
     button, checkbox, column, container, row, scrollable, stack, text, text_input, Space,
@@ -13,28 +17,28 @@ use crate::node::ops::PendingKind;
 use jita_protocol::ops::SessionSummary;
 use std::collections::HashSet;
 
+/// 正文列宽度：顶栏、时间线、输入框共用，保证左边缘对齐。
+const COLUMN: f32 = 760.0;
+
 pub fn view(state: &State) -> Element<'_, Message> {
-    // 左侧轨道贯穿整个内容高度；composer 只属于右侧主区域。
-    // 设置是弹窗（两栏，Codex/ChatGPT 风格），覆盖在会话页之上。
-    let base: Element<'_, Message> = column![
-        status_band(state),
-        row![
-            rail(state),
-            column![
-                row![main_area(state), drawer(state)]
-                    .height(Length::Fill)
-                    .spacing(0),
-                mention_bar(state),
-                composer(state),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill),
+    let base: Element<'_, Message> = row![
+        sidebar(state),
+        column![
+            main_area(state),
+            mention_bar(state),
+            composer(state),
         ]
-        .height(Length::Fill)
-        .spacing(0),
+        .width(Length::Fill)
+        .height(Length::Fill),
+        drawer(state),
     ]
-    .spacing(0)
+    .height(Length::Fill)
     .into();
+    let base: Element<'_, Message> = container(base)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(window_style)
+        .into();
 
     match state.overlay {
         Overlay::None => base,
@@ -62,236 +66,148 @@ fn scrim_style(_theme: &iced::Theme) -> container::Style {
     theme::scrim()
 }
 
-fn status_band(state: &State) -> Element<'_, Message> {
-    let dot = text("●").size(fs::SMALL).color(if state.running() {
-        c::OK
-    } else {
-        c::TEXT_3
-    });
-    // 顶栏只放用户关心的：节点/池状态、模型、agent、新会话。
-    // epoch 是内部一致性概念，放细节抽屉，不占顶栏。
-    let node_label = if state.cloud.snapshot.mode == "multi" {
-        format!("本机 · {}", state.cloud.snapshot.node)
-    } else {
-        "本机 · 单机".to_owned()
-    };
-    let node_label = if state.running() {
-        format!("{node_label} · 运行中")
-    } else {
-        node_label
-    };
-    let label = text(node_label).size(fs::SMALL).color(c::TEXT_2);
-
-    let mut band_row = row![dot, label].spacing(sp::S2).align_y(Alignment::Center);
-    band_row = band_row.push(Space::new().width(Length::Fill));
-    band_row = band_row.push(
-        text(if state.configured() {
-            format!("模型 · {}", state.settings.settings.model)
-        } else {
-            "脚本模式 · 未配置模型".into()
-        })
-        .size(fs::META)
-        .color(c::TEXT_3),
-    );
-    band_row = band_row.push(
-        button(text("去配置").size(fs::META))
-            .on_press(Message::OpenSettings)
-            .style(ghost_button)
-            .padding([sp::S1, sp::S2]),
-    );
-    // 顶栏芯片（文档 09/13）：连不上 coordinator 时琥珀提示，单机不显示
-    if state.cloud.snapshot.mode == "multi" {
-        band_row = band_row.push(
-            text(if state.cloud.snapshot.healthy {
-                "coordinator 已连接"
-            } else {
-                "coordinator 不可达 · 不能替补，外部操作暂停"
-            })
-            .size(fs::META)
-            .color(if state.cloud.snapshot.healthy {
-                c::TEXT_2
-            } else {
-                c::WARN
-            }),
-        );
-    }
-    // agent 芯片（文档 15）：当前 agent + 切换入口
-    let agent_name = state
-        .agent()
-        .map(|a| a.name.as_str())
-        .unwrap_or(&state.agent_id);
-    band_row = band_row.push(
-        button(text(agent_name).size(fs::META))
-            .on_press(Message::OpenAgentSelect)
-            .style(outline_button)
-            .padding([sp::S1, sp::S2]),
-    );
-    band_row = band_row.push(
-        button(text("＋ 新会话").size(fs::SMALL))
-            .on_press(Message::OpenNewSession)
-            .style(primary_button)
-            .padding([sp::S1, sp::S3]),
-    );
-
-    container(band_row.spacing(sp::S2).align_y(Alignment::Center))
+/// 把内容放进居中的正文列。
+fn in_column<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(container(content).max_width(COLUMN).width(Length::Fill))
         .width(Length::Fill)
-        .padding([sp::S2, sp::S4])
-        .style(band_style)
+        .center_x(Length::Fill)
         .into()
 }
 
-fn band_style(_theme: &iced::Theme) -> container::Style {
-    theme::band()
+fn multi(state: &State) -> bool {
+    state.cloud.snapshot.mode == "multi"
 }
 
-fn rail(state: &State) -> Element<'_, Message> {
-    // 会话轨道：每项显示标题与运行状态，分组顺序固定为
-    // 「需要你处理 / 运行中 / 最近」。分组和缩进都只投影日志里的会话摘要。
-    let ordered = ordered_sessions(&state.sessions);
-    let pending_count = state.pending.len();
-    let running_count = ordered
-        .iter()
-        .filter(|s| {
-            state.is_running(&s.session_id) && state.pending_for(&s.session_id).next().is_none()
-        })
-        .count();
+/// 本机名：多机时是名册里的节点名，单机时叫「本机」。
+fn me(state: &State) -> &str {
+    if multi(state) && !state.cloud.snapshot.node.is_empty() {
+        &state.cloud.snapshot.node
+    } else {
+        "本机"
+    }
+}
+
+fn dot(color: iced::Color, filled: bool) -> Element<'static, Message> {
+    text(if filled { "●" } else { "○" })
+        .size(fs::META)
+        .color(color)
+        .into()
+}
+
+fn sidebar(state: &State) -> Element<'_, Message> {
+    // 顶部：本机 + 池状态。coordinator 正常时安静，不可达时才说出后果。
+    let (pool_label, pool_color) = if !multi(state) {
+        ("单机", c::TEXT_3)
+    } else if state.cloud.snapshot.healthy {
+        ("多机", c::OK)
+    } else {
+        ("多机 · coordinator 不可达", c::WARN)
+    };
+    let mut head_row = row![
+        text(me(state)).size(fs::TITLE).color(c::TEXT_1),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(sp::S1)
+    .align_y(Alignment::Center);
+    // 单机由会话顶栏的灰色「单机」芯片表达，这里不重复
+    if multi(state) {
+        head_row = head_row
+            .push(dot(pool_color, true))
+            .push(text(pool_label).size(fs::META).color(c::TEXT_3));
+    }
+    let mut head = column![head_row].spacing(sp::S1);
+    if multi(state) && !state.cloud.snapshot.healthy {
+        head = head.push(
+            text("不能替补，外部操作暂停")
+                .size(fs::META)
+                .color(c::WARN),
+        );
+    }
 
     let mut body = column![
-        row![
-            text("会话").size(fs::SMALL).color(c::TEXT_1),
-            Space::new().width(Length::Fill),
-            text(format!("{}", state.sessions.len()))
-                .size(fs::META)
-                .color(c::TEXT_3),
-        ]
-        .align_y(Alignment::Center),
+        head,
         Space::new().height(sp::S2),
-        button(text("＋ 新会话").size(fs::SMALL))
-            .on_press(Message::OpenNewSession)
-            .style(primary_button)
-            .padding([sp::S2, sp::S3])
-            .width(Length::Fill),
-        Space::new().height(sp::S3),
+        button(
+            row![
+                text("＋ 新会话").size(fs::SMALL).color(c::TEXT_1),
+                Space::new().width(Length::Fill),
+                text(state.keys.label("session.new")).size(fs::META).color(c::TEXT_3),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::OpenNewSession)
+        .style(outline_button)
+        .padding([sp::S2, sp::S3])
+        .width(Length::Fill),
     ]
     .spacing(sp::S1)
     .width(Length::Fill);
 
-    if state.sessions.is_empty() {
-        body = body.push(
-            text("还没有会话")
-                .size(fs::META)
-                .color(c::TEXT_3),
-        );
-    }
-
-    if pending_count > 0 {
-        body = body.push(group_heading("需要你处理", pending_count, c::WARN));
-        for session in ordered.iter().filter(|s| {
-            state
-                .pending_for(&s.session_id)
-                .next()
-                .is_some()
-        }) {
-            body = body.push(session_button(state, session));
-            for pending in state.pending_for(&session.session_id) {
-                body = body.push(
-                    button(
-                        column![
-                            text(truncate(&pending.message, 26))
-                                .size(fs::META)
-                                .color(c::TEXT_1),
-                            text(format!(
-                                "{} · seq {}",
-                                if pending.kind == PendingKind::Permission {
-                                    "待批准"
-                                } else {
-                                    "需要人查看"
-                                },
-                                pending.seq
-                            ))
-                            .size(fs::META)
-                            .color(c::TEXT_3),
-                        ]
-                        .spacing(sp::S1),
-                    )
-                    .on_press(Message::SelectSession(pending.session_id.clone()))
-                    .style(ghost_button)
-                    .padding([sp::S1, sp::S2])
-                    .width(Length::Fill),
-                );
-                if pending.kind == PendingKind::Permission {
-                    if let Some(intent_key) = &pending.intent_key {
-                        body = body.push(
-                            row![
-                                button(text("A 批准").size(fs::META))
-                                    .on_press(Message::DecidePermission {
-                                        session_id: pending.session_id.clone(),
-                                        intent_key: intent_key.clone(),
-                                        action: pending.action.clone(),
-                                        resources: pending.resources.clone(),
-                                        approve: true,
-                                    })
-                                    .style(outline_button)
-                                    .padding([sp::S1, sp::S2]),
-                                button(text("R 拒绝").size(fs::META))
-                                    .on_press(Message::DecidePermission {
-                                        session_id: pending.session_id.clone(),
-                                        intent_key: intent_key.clone(),
-                                        action: pending.action.clone(),
-                                        resources: pending.resources.clone(),
-                                        approve: false,
-                                    })
-                                    .style(danger_button)
-                                    .padding([sp::S1, sp::S2]),
-                            ]
-                            .spacing(sp::S1)
-                            .padding([0.0, sp::S4]),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    if running_count > 0 {
-        body = body.push(group_heading("运行中", running_count, c::OK));
-        for session in ordered.iter().filter(|s| {
-            state.is_running(&s.session_id)
-                && state.pending_for(&s.session_id).next().is_none()
-        }) {
-            body = body.push(session_button(state, session));
-        }
-    }
-
-    let recent: Vec<&SessionSummary> = ordered
-        .iter()
-        .copied()
-        .filter(|s| {
-            !state.is_running(&s.session_id)
-                && state.pending_for(&s.session_id).next().is_none()
-        })
-        .collect();
-    if !recent.is_empty() {
-        body = body.push(group_heading("最近", recent.len(), c::TEXT_3));
-        for session in recent {
-            body = body.push(session_button(state, session));
-        }
-    }
-
-    // 底部节点迷你列表与设置入口固定在轨道底部。
-    let node_line = if state.cloud.snapshot.mode == "multi" {
-        format!(
-            "节点 · {} · {} 台",
-            state.cloud.snapshot.node,
-            state.cloud.snapshot.nodes.len().max(1)
-        )
-    } else {
-        "节点 · 本机 · 单机".to_owned()
+    // 分组固定为「需要你处理 / 运行中 / 最近」，都只投影日志里的会话摘要。
+    let ordered = ordered_sessions(&state.sessions);
+    let needs_you = |s: &SessionSummary| {
+        state.pending_for(&s.session_id).next().is_some() || is_fork(s)
     };
-    let footer = column![
-        Space::new().height(Length::Fill),
-        text(node_line).size(fs::META).color(c::TEXT_3),
-        Space::new().height(sp::S1),
+    let groups: [(&str, Vec<&SessionSummary>); 3] = [
+        (
+            "需要你处理",
+            ordered.iter().copied().filter(|s| needs_you(s)).collect(),
+        ),
+        (
+            "运行中",
+            ordered
+                .iter()
+                .copied()
+                .filter(|s| !needs_you(s) && state.is_running(&s.session_id))
+                .collect(),
+        ),
+        (
+            "最近",
+            ordered
+                .iter()
+                .copied()
+                .filter(|s| !needs_you(s) && !state.is_running(&s.session_id))
+                .collect(),
+        ),
+    ];
+    if state.sessions.is_empty() {
+        body = body.push(Space::new().height(sp::S3));
+        body = body.push(text("还没有会话").size(fs::META).color(c::TEXT_3));
+    }
+    for (label, sessions) in groups {
+        if sessions.is_empty() {
+            continue;
+        }
+        body = body.push(group_heading(label, sessions.len()));
+        for session in sessions {
+            body = body.push(session_button(state, session));
+        }
+    }
+
+    // 底部：池里的节点（多机）+ 设置。单机不列节点，顶部已写「单机」。
+    let mut footer = column![].spacing(sp::S1);
+    if multi(state) {
+        for n in &state.cloud.snapshot.nodes {
+            let note = if n == &state.cloud.snapshot.node {
+                "本机"
+            } else {
+                ""
+            };
+            footer = footer.push(
+                row![
+                    dot(c::OK, n == &state.cloud.snapshot.node),
+                    text(n).size(fs::SMALL).color(c::TEXT_2),
+                    Space::new().width(Length::Fill),
+                    text(note).size(fs::META).color(c::TEXT_3),
+                ]
+                .spacing(sp::S2)
+                .align_y(Alignment::Center)
+                .padding([0.0, sp::S2]),
+            );
+        }
+        footer = footer.push(Space::new().height(sp::S2));
+    }
+    footer = footer.push(
         button(
             row![
                 text("⚙")
@@ -299,6 +215,8 @@ fn rail(state: &State) -> Element<'_, Message> {
                     .size(14)
                     .color(c::TEXT_2),
                 text("设置").size(fs::SMALL).color(c::TEXT_2),
+                Space::new().width(Length::Fill),
+                text(state.keys.label("settings.open")).size(fs::META).color(c::TEXT_3),
             ]
             .spacing(sp::S2)
             .align_y(Alignment::Center),
@@ -307,55 +225,83 @@ fn rail(state: &State) -> Element<'_, Message> {
         .style(ghost_button)
         .padding([sp::S2, sp::S2])
         .width(Length::Fill),
-    ]
-    .spacing(sp::S1);
+    );
 
     container(
         column![
-            scrollable(body.height(Length::Fill)).height(Length::Fill),
+            scrollable(body).height(Length::Fill),
             footer,
         ]
+        .spacing(sp::S2)
         .height(Length::Fill),
     )
     .width(248)
     .height(Length::Fill)
-    .padding([sp::S3, sp::S3])
-    .style(rail_style)
+    .padding([sp::S4, sp::S3])
+    .style(sidebar_style)
     .into()
 }
 
-fn group_heading(label: &str, count: usize, color: iced::Color) -> Element<'static, Message> {
+fn sidebar_style(_theme: &iced::Theme) -> container::Style {
+    theme::sidebar()
+}
+
+fn group_heading(label: &str, count: usize) -> Element<'static, Message> {
     container(
         row![
-            text(format!("{label} {count}")).size(fs::META).color(color),
+            text(label.to_owned()).size(fs::META).color(c::TEXT_3),
             Space::new().width(Length::Fill),
+            text(count.to_string()).size(fs::META).color(c::TEXT_3),
         ]
         .align_y(Alignment::Center),
     )
-    .padding([sp::S2, sp::S1])
+    .padding(iced::Padding {
+        top: sp::S4,
+        right: sp::S2,
+        bottom: sp::S1,
+        left: sp::S2,
+    })
     .width(Length::Fill)
     .into()
 }
 
-/// 顶栏的副本芯片：单机 / 多机时其他节点是热备 / 本回合外部操作没有副本确认。
-fn replica_chip(state: &State) -> (String, iced::Color) {
-    if state.cloud.snapshot.mode != "multi" {
-        return ("单机".to_owned(), c::TEXT_3);
-    }
-    if state.replica_absent {
-        return ("当前没有副本 · 外部操作未经热备确认".to_owned(), c::WARN);
-    }
-    if state
+fn is_fork(session: &SessionSummary) -> bool {
+    session.parent.is_some() && jita_protocol::ops::fork_origin(&session.session_id).is_some()
+}
+
+fn selected_is_fork(state: &State) -> bool {
+    state
         .selected
         .as_deref()
-        .and_then(jita_protocol::ops::fork_origin)
-        .is_some()
-    {
+        .and_then(|id| state.session(id))
+        .is_some_and(is_fork)
+}
+
+/// 当前会话的 driver：多机时取日志里最新 epoch 屏障记下的节点。
+fn driver_name(state: &State) -> String {
+    let session = state.selected.as_deref().and_then(|id| state.session(id));
+    state
+        .driver
+        .clone()
+        .filter(|_| multi(state))
+        .or_else(|| session.and_then(|s| s.driver.clone()).filter(|d| d != "local"))
+        .unwrap_or_else(|| me(state).to_owned())
+}
+
+/// 副本芯片（文档 09）：灰「单机」/ 「热备 X」/ 琥珀「没有热备」「当前没有副本」「分叉 · 只在本机」。
+fn replica_chip(state: &State) -> (String, iced::Color) {
+    if !multi(state) {
+        return ("单机".to_owned(), c::TEXT_3);
+    }
+    if selected_is_fork(state) {
         return ("分叉 · 只在本机".to_owned(), c::WARN);
     }
-    // 热备 = 池里除当前 driver 以外的节点；本机是热备时标出来
+    if state.replica_absent {
+        return ("当前没有副本".to_owned(), c::WARN);
+    }
+    // 热备 = 池里除当前 driver 以外的节点
+    let driver = driver_name(state);
     let me = state.cloud.snapshot.node.as_str();
-    let driver = state.driver.as_deref().unwrap_or(me);
     let others: Vec<String> = state
         .cloud
         .snapshot
@@ -365,73 +311,69 @@ fn replica_chip(state: &State) -> (String, iced::Color) {
         .map(|n| if n == me { format!("{n}（本机）") } else { n.clone() })
         .collect();
     if others.is_empty() {
-        ("多机 · 没有热备".to_owned(), c::TEXT_3)
+        ("没有热备".to_owned(), c::WARN)
     } else {
-        (format!("多机 · 热备 {}", others.join("、")), c::TEXT_3)
+        (format!("热备 {}", others.join("、")), c::OK)
     }
 }
 
 fn session_button<'a>(state: &'a State, session: &'a SessionSummary) -> Element<'a, Message> {
     let selected = state.selected.as_deref() == Some(session.session_id.as_str());
-    let pending = state.pending_for(&session.session_id).next().is_some();
+    let pending = state.pending_for(&session.session_id).next();
     let running = state.is_running(&session.session_id);
     let stopping = state.is_stopping(&session.session_id);
-    let dot_color = if pending {
-        c::WARN
-    } else if stopping || running {
-        c::OK
-    } else if selected {
-        c::ACCENT
+    let fork = is_fork(session);
+    // 状态点（文档 09）：实心绿 = 在跑；实心琥珀 = 需要你；空心灰 = 空闲
+    let (dot_color, filled) = if pending.is_some() || fork {
+        (c::WARN, true)
+    } else if running || stopping {
+        (c::OK, true)
     } else {
-        c::TEXT_3
+        (c::TEXT_3, false)
     };
-    let forked = jita_protocol::ops::fork_origin(&session.session_id).is_some()
-        && session.parent.is_some();
-    let status = if stopping {
-        "正在停止…"
+    // 第二行只在有话要说时出现；空闲会话只占一行
+    let status: Option<String> = if stopping {
+        Some("正在停止…".into())
+    } else if let Some(p) = pending {
+        Some(match p.kind {
+            PendingKind::Permission => format!("等你批准 · {}", truncate(&p.message, 14)),
+            _ => format!("需要你看一下 · {}", truncate(&p.message, 12)),
+        })
+    } else if fork {
+        Some("分叉 · 丢弃还是继续由你决定".into())
     } else if running {
-        "运行中"
-    } else if pending {
-        "需要你处理"
-    } else if forked {
-        "分叉 · 丢弃还是继续由你决定"
+        Some(match session.driver.as_deref().filter(|d| *d != "local") {
+            Some(d) if multi(state) => format!("{d} 在跑"),
+            _ => "在跑".into(),
+        })
     } else {
-        "最近"
+        None
     };
-    let indent = if session.parent.is_some() {
-        sp::S4
-    } else {
-        sp::S2
-    };
+    let mut label = column![text(truncate(&session.title, 22))
+        .size(fs::SMALL)
+        .color(if selected { c::TEXT_1 } else { c::TEXT_2 })]
+    .width(Length::Fill);
+    if let Some(s) = status {
+        label = label.push(text(s).size(fs::META).color(if pending.is_some() || fork {
+            c::WARN
+        } else {
+            c::TEXT_3
+        }));
+    }
+    let indent = if session.parent.is_some() { sp::S5 } else { sp::S2 };
     button(
-        row![
-            text(if selected { "●" } else { "○" })
-                .size(fs::SMALL)
-                .color(dot_color),
-            column![
-                text(truncate(&session.title, 24))
-                    .size(fs::SMALL)
-                    .color(if selected { c::TEXT_1 } else { c::TEXT_2 }),
-                text(status).size(fs::META).color(if pending || forked {
-                    c::WARN
-                } else {
-                    c::TEXT_3
-                }),
-            ]
-            .spacing(0)
-            .width(Length::Fill),
-        ]
-        .spacing(sp::S2)
-        .align_y(Alignment::Center),
+        row![dot(dot_color, filled), label]
+            .spacing(sp::S2)
+            .align_y(Alignment::Center),
     )
     .on_press(Message::SelectSession(session.session_id.clone()))
-    .style(if selected {
-        outline_button
-    } else {
-        ghost_button
+    .style(theme::row_button(selected))
+    .padding(iced::Padding {
+        top: sp::S1 + 2.0,
+        right: sp::S2,
+        bottom: sp::S1 + 2.0,
+        left: indent,
     })
-    .padding([sp::S1, sp::S1])
-    .padding([sp::S1, indent])
     .width(Length::Fill)
     .into()
 }
@@ -478,17 +420,14 @@ fn push_session_tree<'a>(
     }
 }
 
-fn rail_style(_theme: &iced::Theme) -> container::Style {
-    theme::rail()
-}
-
 fn main_area(state: &State) -> Element<'_, Message> {
     let mut page = column![].width(Length::Fill).height(Length::Fill);
     if state.selected.is_some() {
         page = page.push(session_header(state));
+        page = page.push(hrule());
     }
 
-    let mut content = column![].spacing(sp::S3).max_width(760.0);
+    let mut content = column![].spacing(sp::S2).width(Length::Fill);
     if state.new_session_open {
         // 表单出现时不再显示空状态，避免两个首屏动作互相重复。
         content = content.push(new_session_inline(state));
@@ -496,64 +435,66 @@ fn main_area(state: &State) -> Element<'_, Message> {
     if state.selected.is_none() && !state.new_session_open {
         content = content.push(empty_state(state));
     }
+    if selected_is_fork(state) {
+        content = content.push(fork_card(state));
+    }
     for row in &state.timeline {
-        content = content.push(timeline_row(row));
+        if let Some(el) = timeline_row(row) {
+            content = content.push(el);
+        }
     }
     if let Some(notice) = &state.notice {
-        content = content.push(
-            container(text(notice).size(fs::META).color(c::TEXT_2))
-                .padding([sp::S1, sp::S2])
-                .style(card_style),
-        );
+        content = content.push(text(notice).size(fs::META).color(c::TEXT_3));
     }
 
     page.push(
-        container(
-            container(
-                scrollable(content.padding([sp::S5, sp::S6])).height(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(window_style),
+        scrollable(container(in_column(content)).padding([sp::S5, sp::S6]))
+            .anchor_bottom()
+            .height(Length::Fill),
     )
     .into()
 }
 
+fn hrule() -> Element<'static, Message> {
+    container(Space::new().height(1))
+        .width(Length::Fill)
+        .height(1)
+        .style(|_| theme::rule())
+        .into()
+}
+
 fn session_header(state: &State) -> Element<'_, Message> {
-    let session = state
-        .selected
-        .as_deref()
-        .and_then(|id| state.session(id));
+    let session = state.selected.as_deref().and_then(|id| state.session(id));
     let title = session
         .map(|s| s.title.clone())
         .or_else(|| state.selected.clone())
         .unwrap_or_default();
-    let driver = state
-        .driver
-        .clone()
-        .filter(|_| state.cloud.snapshot.mode == "multi")
-        .or_else(|| session.and_then(|s| s.driver.clone()).filter(|d| d != "local"))
-        .unwrap_or_else(|| {
-            if state.cloud.snapshot.mode == "multi" && !state.cloud.snapshot.node.is_empty() {
-                state.cloud.snapshot.node.clone()
-            } else {
-                "本机".to_owned()
-            }
-        });
-    let epoch = state.selected_epoch();
+    let running = state.running();
+    let stopping = state.stopping();
+
+    // driver 芯片：谁在跑（或上一回合在哪跑）+ epoch
+    let driver = driver_name(state);
+    // epoch 0 是从没换过手，不值得占位
+    let epoch = match state.selected_epoch() {
+        0 => String::new(),
+        e => format!(" · epoch {e}"),
+    };
+    let driver_chip = if running {
+        format!("● {driver} 在跑{epoch}")
+    } else {
+        format!("{driver}{epoch}")
+    };
     let (replica, replica_color) = replica_chip(state);
 
-    let mut top = row![
-        text(title).size(fs::TITLE).color(c::TEXT_1),
-        chip(format!("{driver} · epoch {epoch}"), c::ACCENT),
-        chip(replica, replica_color),
-    ]
-    .spacing(sp::S2)
-    .align_y(Alignment::Center);
+    let mut top = row![text(truncate(&title, 40)).size(fs::TITLE).color(c::TEXT_1)]
+        .spacing(sp::S2)
+        .align_y(Alignment::Center);
+    // 分叉会话没有租约，driver/epoch 对它没有意义，只留「分叉 · 只在本机」
+    // 单机且没在跑时「本机」是废话，只留「单机」
+    if !selected_is_fork(state) && (multi(state) || running) {
+        top = top.push(chip(driver_chip, if running { c::OK } else { c::TEXT_2 }));
+    }
+    top = top.push(chip(replica, replica_color));
     if let Some(reason) = &state.degraded {
         top = top.push(chip(format!("模型降级 · {reason}"), c::WARN));
     }
@@ -561,57 +502,47 @@ fn session_header(state: &State) -> Element<'_, Message> {
         top = top.push(chip(reason.clone(), c::WARN));
     }
     top = top.push(Space::new().width(Length::Fill));
-    // 分叉会话：继续就直接发消息；不要了就丢弃（日志移到 discarded/，可找回）
-    if session.is_some_and(|s| s.parent.is_some())
-        && jita_protocol::ops::fork_origin(state.selected.as_deref().unwrap_or_default()).is_some()
-    {
+    // 指标（速度原则）：安静的一行小字，没跑过就不显示
+    let m = &state.metrics;
+    if m.task_duration_ms > 0 || m.tool_calls > 0 {
         top = top.push(
-            button(text("丢弃分叉").size(fs::SMALL))
-                .on_press(Message::DiscardFork)
-                .style(outline_button)
-                .padding([sp::S1, sp::S3]),
+            text(format!(
+                "{} · 往返 {} · 工具 {}",
+                format_duration(m.task_duration_ms),
+                m.model_round_trips,
+                m.tool_calls
+            ))
+            .size(fs::META)
+            .color(c::TEXT_3),
+        );
+    }
+    // 停止只在这里一个入口，且只在回合进行中出现
+    if running || stopping {
+        top = top.push(
+            button(
+                text(if stopping {
+                    "正在停止…".to_owned()
+                } else {
+                    format!("停止 {}", state.keys.label("session.stop"))
+                })
+                .size(fs::SMALL),
+            )
+            .on_press_maybe((!stopping).then_some(Message::StopTurn))
+            .style(if stopping { disabled_button } else { outline_button })
+            .padding([sp::S1, sp::S3]),
         );
     }
 
-    let stopping = state.stopping();
-    let running = state.running();
-    let can_stop = running && !stopping;
-    let stop_label = if stopping { "正在停止…" } else { "停止 Ctrl+." };
-    top = top.push(
-        button(text(stop_label).size(fs::SMALL))
-            .on_press_maybe(can_stop.then_some(Message::StopTurn))
-            .style(if can_stop {
-                outline_button
-            } else {
-                disabled_button
-            })
-            .padding([sp::S1, sp::S3]),
-    );
-
-    let metrics = format!(
-        "任务总耗时 {} · 模型往返 {} · 工具调用 {}",
-        format_duration(state.metrics.task_duration_ms),
-        state.metrics.model_round_trips,
-        state.metrics.tool_calls,
-    );
-    let content = column![top, text(metrics).size(fs::META).color(c::TEXT_3)]
-        .spacing(sp::S1)
-        .max_width(760.0);
-    container(
-        container(content)
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([sp::S3, sp::S6])
-    .style(band_style)
-    .into()
+    container(in_column(top))
+        .width(Length::Fill)
+        .padding([sp::S3, sp::S6])
+        .into()
 }
 
 fn chip(label: String, color: iced::Color) -> Element<'static, Message> {
     container(text(label).size(fs::META).color(color))
-        .padding([sp::S1, sp::S2])
-        .style(card_style)
+        .padding([2.0, sp::S2])
+        .style(move |_| theme::pill(color))
         .into()
 }
 
@@ -634,11 +565,17 @@ fn card_style(_theme: &iced::Theme) -> container::Style {
 
 fn empty_state(state: &State) -> Element<'_, Message> {
     let hint = if state.sessions.is_empty() {
-        "还没有会话。让 agent 做点什么，或者先把模型配上。"
+        "还没有会话。新建一个，告诉 agent 要做什么。"
     } else {
-        "选一个会话，或在下方直接下指令。"
+        "从左边选一个会话，或者新建一个。"
+    };
+    let footnote = if multi(state) {
+        "多机 · 一台掉线时另一台接着跑 · 会话内容只在你的设备之间同步"
+    } else {
+        "单机 · 断网也能用 · 会话内容只在本机"
     };
     column![
+        Space::new().height(sp::S6),
         text("让 agent 做点什么").size(fs::DISPLAY).color(c::TEXT_1),
         text(hint).size(fs::BODY).color(c::TEXT_2),
         Space::new().height(sp::S3),
@@ -651,23 +588,51 @@ fn empty_state(state: &State) -> Element<'_, Message> {
                 .on_press(Message::OpenSettings)
                 .style(outline_button)
                 .padding([sp::S2, sp::S4]),
-            button(text("本机状态").size(fs::SMALL))
-                .on_press(Message::Noop)
-                .style(ghost_button)
-                .padding([sp::S2, sp::S4]),
         ]
         .spacing(sp::S2),
         Space::new().height(sp::S5),
-        text("单机 · 断网也能用 · 会话内容只在本机")
-            .size(fs::META)
-            .color(c::TEXT_3),
+        text(footnote).size(fs::META).color(c::TEXT_3),
     ]
     .spacing(sp::S2)
     .max_width(560.0)
     .into()
 }
 
-/// 时间线里换 epoch 的一行：说清楚是谁、为什么接手（文档 02 第 5 步「S 已由 pc 接管」）。
+/// 分叉会话顶部的说明卡（文档 09「会话已分叉」）：从哪分出来、只在哪、怎么处理。
+fn fork_card(state: &State) -> Element<'_, Message> {
+    let id = state.selected.as_deref().unwrap_or_default();
+    let (base, seq) = jita_protocol::ops::fork_origin(id).unwrap_or((id, 0));
+    let base_title = state.session_title(base);
+    container(
+        column![
+            text("分叉会话").size(fs::META).color(c::WARN),
+            text(format!(
+                "{} 掉线期间在这台机器上多做的提交，没来得及推给其他节点。原会话「{base_title}」已经从 seq {seq} 起由别的节点接着跑，这里是另存的一份。",
+                me(state)
+            ))
+            .size(fs::SMALL)
+            .color(c::TEXT_1),
+            row![
+                button(text("丢弃分叉").size(fs::SMALL))
+                    .on_press(Message::DiscardFork)
+                    .style(outline_button)
+                    .padding([sp::S1, sp::S3]),
+                text("想保留就直接在下面发消息继续。丢弃会把日志移到 discarded/，还能找回。")
+                    .size(fs::META)
+                    .color(c::TEXT_3),
+            ]
+            .spacing(sp::S3)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(sp::S2),
+    )
+    .width(Length::Fill)
+    .padding([sp::S3, sp::S4])
+    .style(approval_style)
+    .into()
+}
+
+/// 时间线里换 epoch 的一行（文档 09「替补 / 交接事件」）：谁失联、谁接手、从哪继续。
 fn epoch_label(
     seq: u64,
     epoch: u64,
@@ -677,18 +642,19 @@ fn epoch_label(
 ) -> String {
     match (driver, takeover_from, claimed_from) {
         (Some(d), Some(from), _) => {
-            format!("{from} 失联 · 已由 {d} 接管 · 从 seq {seq} 继续（epoch {epoch}）")
+            format!("{from} 失联，{d} 接管 · epoch {epoch} · 从 seq {seq} 继续")
         }
         (Some(d), None, Some(from)) => {
-            format!("{d} 接手（上一回合在 {from}）· 从 seq {seq} 继续（epoch {epoch}）")
+            format!("换到 {d} 继续（上一回合在 {from}）· epoch {epoch} · 从 seq {seq} 继续")
         }
-        (Some(d), None, None) => format!("由 {d} 驱动 · 从 seq {seq} 继续（epoch {epoch}）"),
-        _ => format!("epoch → {epoch} · 从 seq {seq} 继续"),
+        (Some(d), None, None) => format!("{d} 开始驱动 · epoch {epoch} · 从 seq {seq} 继续"),
+        _ => format!("epoch {epoch} · 从 seq {seq} 继续"),
     }
 }
 
-fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
-    match item {
+/// 时间线一行。检查点是内部记账，只在细节抽屉里汇总，不占时间线。
+fn timeline_row(item: &TimelineRow) -> Option<Element<'_, Message>> {
+    Some(match item {
         TimelineRow::User(t) => container(
             container(text(t).size(fs::BODY).color(c::TEXT_1))
                 .max_width(560.0)
@@ -697,8 +663,11 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
         )
         .width(Length::Fill)
         .align_x(alignment::Horizontal::Right)
+        .padding([sp::S2, 0.0])
         .into(),
-        TimelineRow::Agent(t) => text(t).size(fs::BODY).color(c::TEXT_1).into(),
+        TimelineRow::Agent(t) => container(text(t).size(fs::BODY).color(c::TEXT_1))
+            .padding([sp::S1, 0.0])
+            .into(),
         TimelineRow::Tool {
             name,
             args,
@@ -707,31 +676,39 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             error_kind,
             ..
         } => {
-            let line = text(format!("· {} {} → {}", name, args, result))
-                .size(fs::SMALL)
-                .font(iced::Font::MONOSPACE)
-                .color(if error_kind.is_some() {
-                    c::WARN
-                } else if *external {
-                    c::WARN
-                } else {
-                    c::TEXT_2
-                });
-            if *external && error_kind.is_none() {
-                row![
-                    text("外部").size(fs::META).color(c::WARN),
-                    line,
-                ]
-                .spacing(sp::S2)
-                .align_y(Alignment::Center)
-                .into()
+            // 一行：状态 · 工具名 · 参数 ……… 右侧结果摘要（文档 09「内部工具调用」）
+            let (mark, mark_color) = if error_kind.is_some() {
+                ("!", c::WARN)
+            } else if result == "…" {
+                ("·", c::TEXT_3)
             } else {
-                line.into()
+                ("✓", c::OK)
+            };
+            let mut line = row![
+                text(mark).size(fs::SMALL).color(mark_color).width(14),
+                text(name.clone())
+                    .size(fs::SMALL)
+                    .font(iced::Font::MONOSPACE)
+                    .color(c::TEXT_1),
+                text(truncate(args, 60))
+                    .size(fs::SMALL)
+                    .font(iced::Font::MONOSPACE)
+                    .color(c::TEXT_2),
+                Space::new().width(Length::Fill),
+            ]
+            .spacing(sp::S2)
+            .align_y(Alignment::Center);
+            if *external {
+                line = line.push(chip("外部".into(), c::WARN));
             }
+            line = line.push(
+                text(truncate(result, 48))
+                    .size(fs::META)
+                    .color(if error_kind.is_some() { c::WARN } else { c::TEXT_3 }),
+            );
+            container(line).padding([3.0, sp::S2]).into()
         }
-        TimelineRow::Checkpoint { seq, workspace } => {
-            separator(format!("检查点 seq {seq} · 工作区 {}", short_hash(workspace)))
-        }
+        TimelineRow::Checkpoint { .. } => return None,
         TimelineRow::Epoch {
             seq,
             epoch,
@@ -741,31 +718,31 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             forked,
             fork_discarded,
         } => {
-            let line = epoch_label(*seq, *epoch, driver, takeover_from, claimed_from);
-            match forked {
-                Some(f) if *fork_discarded => column![
-                    separator(line),
-                    text(format!("当时拆出的分叉会话 {f} 已丢弃（日志在 discarded/ 里）"))
-                        .size(fs::SMALL)
-                        .color(c::TEXT_3),
-                ]
-                .spacing(sp::S1)
-                .into(),
-                // 接手节点上没推出去的旧提交：另存成分叉会话（只在那台机器上），由人决定
-                Some(f) => column![
-                    separator(line),
-                    text(format!(
-                        "{} 上没推出去的提交已另存为分叉会话 {f}（在 {} 的侧栏里决定丢弃还是继续）",
+            let line = separator(epoch_label(*seq, *epoch, driver, takeover_from, claimed_from));
+            let Some(f) = forked else {
+                return Some(line);
+            };
+            // 接手节点上没推出去的旧提交另存成了分叉会话（只在那台机器上）
+            let (note, color) = if *fork_discarded {
+                (format!("当时另存的分叉会话 {f} 已丢弃"), c::TEXT_3)
+            } else {
+                (
+                    format!(
+                        "{} 上没推出去的提交另存为分叉会话 {f}，在 {} 的侧栏里处理",
                         driver.as_deref().unwrap_or("接手节点"),
                         driver.as_deref().unwrap_or("该节点"),
-                    ))
-                        .size(fs::SMALL)
-                        .color(c::WARN),
-                ]
-                .spacing(sp::S1)
-                .into(),
-                None => separator(line),
-            }
+                    ),
+                    c::WARN,
+                )
+            };
+            column![
+                line,
+                container(text(note).size(fs::META).color(color))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            ]
+            .spacing(sp::S1)
+            .into()
         }
         TimelineRow::Permission {
             seq,
@@ -779,67 +756,63 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             let pending = status == "待批准" && intent_key.is_some();
             let mut card = column![
                 row![
-                    text(if pending {
-                        format!("外部操作 · 待批准 · seq {seq}")
+                    chip(if pending { "外部 · 待批准".into() } else { format!("外部 · {status}") }, c::WARN),
+                    text(if message.trim().is_empty() {
+                        format!("{action} · {resource}")
                     } else {
-                        format!("权限 · {status} · seq {seq}")
+                        message.clone()
                     })
-                    .size(fs::META)
-                    .color(c::WARN),
+                    .size(fs::SMALL)
+                    .color(c::TEXT_1),
                     Space::new().width(Length::Fill),
+                    text(format!("意图 seq {seq}")).size(fs::META).color(c::TEXT_3),
                 ]
+                .spacing(sp::S2)
                 .align_y(Alignment::Center),
-                text(if message.trim().is_empty() {
-                    format!("{action} · {resource}")
-                } else {
-                    message.clone()
-                })
-                .size(fs::SMALL)
-                .color(c::TEXT_1),
-                text(format!("{action} · {resource}"))
-                    .size(fs::META)
-                    .font(iced::Font::MONOSPACE)
-                    .color(c::TEXT_2),
+                container(
+                    text(format!("{action} {resource}"))
+                        .size(fs::SMALL)
+                        .font(iced::Font::MONOSPACE)
+                        .color(c::TEXT_1),
+                )
+                .width(Length::Fill)
+                .padding([sp::S2, sp::S3])
+                .style(|_| theme::code_block()),
             ]
-            .spacing(sp::S1);
+            .spacing(sp::S2);
             if pending {
                 let key = intent_key.clone().unwrap_or_default();
+                let decide = |approve: bool| Message::DecidePermission {
+                    session_id: session_id.clone(),
+                    intent_key: key.clone(),
+                    action: action.clone(),
+                    resources: vec![resource.clone()],
+                    approve,
+                };
                 card = card.push(
                     row![
-                        button(text("批准 A").size(fs::META))
-                            .on_press(Message::DecidePermission {
-                                session_id: session_id.clone(),
-                                intent_key: key.clone(),
-                                action: action.clone(),
-                                resources: vec![resource.clone()],
-                                approve: true,
-                            })
+                        button(text("批准 A").size(fs::SMALL))
+                            .on_press(decide(true))
+                            .style(primary_button)
+                            .padding([sp::S1, sp::S3]),
+                        button(text("拒绝 R").size(fs::SMALL))
+                            .on_press(decide(false))
                             .style(outline_button)
-                            .padding([sp::S1, sp::S2]),
-                        button(text("拒绝 R").size(fs::META))
-                            .on_press(Message::DecidePermission {
-                                session_id: session_id.clone(),
-                                intent_key: key,
-                                action: action.clone(),
-                                resources: vec![resource.clone()],
-                                approve: false,
-                            })
-                            .style(danger_button)
-                            .padding([sp::S1, sp::S2]),
-                        button(text("总是允许").size(fs::META))
+                            .padding([sp::S1, sp::S3]),
+                        button(text("总是允许").size(fs::SMALL))
                             .on_press(Message::PermissionAlways {
                                 action: action.clone(),
                                 resource: resource.clone(),
                             })
                             .style(ghost_button)
-                            .padding([sp::S1, sp::S2]),
+                            .padding([sp::S1, sp::S3]),
                     ]
                     .spacing(sp::S2),
                 );
             }
             container(card)
                 .width(Length::Fill)
-                .padding([sp::S2, sp::S3])
+                .padding([sp::S3, sp::S4])
                 .style(approval_style)
                 .into()
         }
@@ -850,27 +823,31 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
             message,
         } => container(
             column![
-                text(format!("需要你处理 · seq {seq}"))
-                    .size(fs::META)
-                    .color(c::WARN),
-                text(message).size(fs::SMALL).color(c::TEXT_1),
+                row![
+                    chip("需要你处理".into(), c::WARN),
+                    text(message).size(fs::SMALL).color(c::TEXT_1),
+                    Space::new().width(Length::Fill),
+                    text(format!("seq {seq}")).size(fs::META).color(c::TEXT_3),
+                ]
+                .spacing(sp::S2)
+                .align_y(Alignment::Center),
                 text(format!("{action} · {resource}"))
                     .size(fs::META)
                     .font(iced::Font::MONOSPACE)
                     .color(c::TEXT_2),
-                text("无人值守时已暂停这一项；打开会话确认后再继续")
+                text("无人值守时这一项已暂停，确认后再继续")
                     .size(fs::META)
                     .color(c::TEXT_3),
             ]
             .spacing(sp::S1),
         )
         .width(Length::Fill)
-        .padding([sp::S2, sp::S3])
+        .padding([sp::S3, sp::S4])
         .style(approval_style)
         .into(),
         TimelineRow::Stopped(label) => separator(label.clone()),
         TimelineRow::Todo(items) => {
-            let mut col = column![text("待办").size(fs::SMALL).color(c::TEXT_2)].spacing(sp::S1);
+            let mut col = column![text("待办").size(fs::META).color(c::TEXT_3)].spacing(sp::S1);
             for (status, content) in items {
                 let mark = match status.as_str() {
                     "completed" => "☑",
@@ -899,7 +876,7 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
         TimelineRow::Instruction(t) | TimelineRow::Notice(t) => {
             text(t).size(fs::META).color(c::TEXT_3).into()
         }
-    }
+    })
 }
 
 fn bubble_style(_theme: &iced::Theme) -> container::Style {
@@ -909,22 +886,34 @@ fn approval_style(_theme: &iced::Theme) -> container::Style {
     theme::approval_card()
 }
 
+/// 居中胶囊 + 两侧细线（文档 09「替补是事件，不是错误」）。
 fn separator(label: String) -> Element<'static, Message> {
-    row![
-        Space::new().width(Length::Fill),
-        text("──").size(fs::META).color(c::TEXT_3),
-        container(text(label).size(fs::META).color(c::TEXT_2))
+    let line = || {
+        container(Space::new().height(1))
+            .width(Length::Fill)
+            .height(1)
+            .style(|_| theme::rule())
+    };
+    container(
+        row![
+            line(),
+            container(
+                row![
+                    text("●").size(8).color(c::ACCENT),
+                    text(label).size(fs::META).color(c::TEXT_2),
+                ]
+                .spacing(sp::S2)
+                .align_y(Alignment::Center),
+            )
             .padding([sp::S1, sp::S3])
             .style(card_style),
-        text("──").size(fs::META).color(c::TEXT_3),
-        Space::new().width(Length::Fill),
-    ]
-    .align_y(Alignment::Center)
+            line(),
+        ]
+        .spacing(sp::S2)
+        .align_y(Alignment::Center),
+    )
+    .padding([sp::S2, 0.0])
     .into()
-}
-
-fn short_hash(s: &str) -> String {
-    s.chars().take(10).collect()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -936,36 +925,68 @@ fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// 细节抽屉：节点与租约、检查点、指标。内容全部来自日志投影。
 fn drawer(state: &State) -> Element<'_, Message> {
     if !state.inspector_open {
         return Space::new().width(0).into();
     }
-    let checkpoints = state
+    let checkpoints: Vec<(u64, &str)> = state
         .timeline
         .iter()
-        .filter(|r| matches!(r, TimelineRow::Checkpoint { .. }))
-        .count();
-    container(
-        column![
-            text("细节").size(fs::TITLE).color(c::TEXT_1),
-            text("节点").size(fs::META).color(c::TEXT_3),
-            text("本机 · 单机").size(fs::SMALL).color(c::TEXT_2),
-            text(format!("检查点 {}", checkpoints))
-                .size(fs::SMALL)
-                .color(c::TEXT_2),
-            text(format!("记录 {} 行", state.timeline.len()))
-                .size(fs::SMALL)
-                .color(c::TEXT_2),
-            Space::new().height(sp::S3),
-            text(format!("{} 收起", state.keys.label("inspector.toggle"))).size(fs::META).color(c::TEXT_3),
+        .filter_map(|r| match r {
+            TimelineRow::Checkpoint { seq, workspace } => Some((*seq, workspace.as_str())),
+            _ => None,
+        })
+        .collect();
+    let kv = |k: &str, v: String| -> Element<'static, Message> {
+        row![
+            text(k.to_owned()).size(fs::SMALL).color(c::TEXT_3),
+            Space::new().width(Length::Fill),
+            text(v).size(fs::SMALL).color(c::TEXT_1),
         ]
-        .spacing(sp::S2),
-    )
-    .width(280)
-    .height(Length::Fill)
-    .padding(sp::S4)
-    .style(card_style)
-    .into()
+        .into()
+    };
+    let (replica, _) = replica_chip(state);
+    let m = &state.metrics;
+    let mut col = column![
+        row![
+            text("细节").size(fs::TITLE).color(c::TEXT_1),
+            Space::new().width(Length::Fill),
+            text(format!("{} 收起", state.keys.label("inspector.toggle")))
+                .size(fs::META)
+                .color(c::TEXT_3),
+        ]
+        .align_y(Alignment::Center),
+        text("节点").size(fs::META).color(c::TEXT_3),
+        kv("本机", me(state).to_owned()),
+    ]
+    .spacing(sp::S2);
+    if state.selected.is_some() {
+        col = col
+            .push(kv("driver", driver_name(state)))
+            .push(kv("epoch", state.selected_epoch().to_string()))
+            .push(kv("副本", replica))
+            .push(Space::new().height(sp::S2))
+            .push(text("检查点").size(fs::META).color(c::TEXT_3))
+            .push(kv("数量", checkpoints.len().to_string()));
+        if let Some((seq, ws)) = checkpoints.last() {
+            col = col
+                .push(kv("最近 seq", seq.to_string()))
+                .push(kv("工作区", ws.chars().take(10).collect()));
+        }
+        col = col
+            .push(Space::new().height(sp::S2))
+            .push(text("本回合").size(fs::META).color(c::TEXT_3))
+            .push(kv("总耗时", format_duration(m.task_duration_ms)))
+            .push(kv("模型往返", m.model_round_trips.to_string()))
+            .push(kv("工具调用", m.tool_calls.to_string()));
+    }
+    container(col)
+        .width(280)
+        .height(Length::Fill)
+        .padding(sp::S4)
+        .style(sidebar_style)
+        .into()
 }
 
 /// 文档 15 阶段 F：@ 提及补全条（hidden 主 agent 不进补全，Tab 选中第一个）。
@@ -984,56 +1005,76 @@ fn mention_bar(state: &State) -> Element<'_, Message> {
                 .padding([sp::S1, sp::S2]),
         );
     }
-    container(r)
+    container(in_column(r))
         .width(Length::Fill)
-        .padding([sp::S1, sp::S4])
-        .style(band_style)
+        .padding([sp::S1, sp::S6])
         .into()
 }
 
+/// 输入框 + 下方一行：agent、模型来源、发送。停止在会话顶栏。
 fn composer(state: &State) -> Element<'_, Message> {
     if state.selected.is_none() {
-        // 没有会话时不能发送，也不该露出发送/停止按钮；首屏由空状态给出任务入口。
+        // 没有会话时不能发送；首屏由空状态给出任务入口。
         return Space::new().height(0).into();
     }
     let placeholder = if state.slash_hint {
         "/new · /stop · /settings"
     } else {
-        "给 agent 下一条指令…（⏎ 发送）"
+        "纠正、补充，或者让它做下一件事…"
     };
-    let value = state.draft.as_str();
-    let stopping = state.stopping();
-    let running = state.running();
-    let can_stop = running && !stopping;
-    let stop_label = if stopping { "正在停止…" } else { "停止" };
-    container(
-        row![
-            text_input(placeholder, value)
+    let agent_name = state
+        .agent()
+        .map(|a| a.name.as_str())
+        .unwrap_or(&state.agent_id);
+    let mut meta = row![
+        button(text(format!("agent · {agent_name}")).size(fs::META))
+            .on_press(Message::OpenAgentSelect)
+            .style(ghost_button)
+            .padding([2.0, sp::S2]),
+    ]
+    .spacing(sp::S1)
+    .align_y(Alignment::Center);
+    if state.configured() {
+        meta = meta.push(
+            text(format!("模型 · {}", state.settings.settings.model))
+                .size(fs::META)
+                .color(c::TEXT_3),
+        );
+    } else {
+        meta = meta.push(
+            button(text("脚本模式 · 未配置模型 · 去配置").size(fs::META))
+                .on_press(Message::OpenSettings)
+                .style(ghost_button)
+                .padding([2.0, sp::S2]),
+        );
+    }
+    meta = meta.push(Space::new().width(Length::Fill));
+    meta = meta.push(
+        button(text("发送 ⏎").size(fs::SMALL))
+            .on_press(Message::Submit)
+            .style(primary_button)
+            .padding([sp::S1, sp::S3]),
+    );
+    container(in_column(
+        column![
+            text_input(placeholder, state.draft.as_str())
                 .id("composer")
                 .on_input(Message::Draft)
                 .on_submit(Message::Submit)
                 .size(fs::BODY)
-                .padding([sp::S2, sp::S3])
+                .padding([sp::S2 + 2.0, sp::S3])
                 .style(composer_input),
-            button(text("发送 ⏎").size(fs::SMALL))
-                .on_press(Message::Submit)
-                .style(primary_button)
-                .padding([sp::S2, sp::S4]),
-            button(text(stop_label).size(fs::SMALL))
-                .on_press_maybe(can_stop.then_some(Message::StopTurn))
-                .style(if can_stop {
-                    outline_button
-                } else {
-                    disabled_button
-                })
-                .padding([sp::S2, sp::S3]),
+            meta,
         ]
-        .spacing(sp::S2)
-        .align_y(Alignment::Center),
-    )
+        .spacing(sp::S2),
+    ))
     .width(Length::Fill)
-    .padding([sp::S3, sp::S4])
-    .style(band_style)
+    .padding(iced::Padding {
+        top: sp::S2,
+        right: sp::S6,
+        bottom: sp::S4,
+        left: sp::S6,
+    })
     .into()
 }
 
@@ -1365,7 +1406,7 @@ fn settings_card(state: &State) -> Element<'_, Message> {
             container(left)
                 .width(280)
                 .height(Length::Fill)
-                .style(rail_style),
+                .style(sidebar_style),
             right,
         ]
         .height(Length::Fill),

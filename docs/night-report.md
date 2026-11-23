@@ -154,3 +154,18 @@ cargo test -p jita --test m3_relay -- --nocapture   # 两节点接力（本机�
 cargo run -p jita -- mcp serve               # 外部 agent 经 stdio MCP 驱动本机节点
 JITA_CF_API_TOKEN=… python3 -I scripts/cf-real-smoke.py target/debug/jita crates/worker/build <账号 ID>
 ```
+
+
+## 界面整理（2026-11-23）
+
+反馈「太乱」后按文档 09 的布局重排了主界面，设计记在 `docs/14-frontend.md` 第 2 节开头：
+
+- 去掉顶部状态带；新会话、停止、设置各只剩一个入口（原来新会话两个、停止两个）。
+- 顶栏、时间线、输入框对齐到同一正文列（原来时间线贴左、顶栏居中，错位约 90px）。
+- 工具调用改成「✓ 名称 参数 …… 结果」一行；替补事件是细线胶囊；检查点移出时间线。
+- 分叉会话：标题沿用原会话（「relay（分叉）」，不再露 `-fork13`），顶部说明卡 + 丢弃按钮，
+  归入侧栏「需要你处理」。
+- 修掉的旧问题：幽灵按钮常态就带底色（iced `Status::Active` 是常态，被当成了按下）；
+  `session_created` 元数据以原始 JSON 出现在时间线；单机时「单机」「本机 · epoch 0」重复出现。
+- kwin 隔离会话里用两节点接力环境和单机环境各看过一遍，截图 `story-shots/night/tidy-*.png`。
+  没在真窗口里看到的：回合进行中的「● 在跑」芯片与停止按钮、待批准卡片、「当前没有副本」芯片、设置弹窗。

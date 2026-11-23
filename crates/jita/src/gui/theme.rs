@@ -140,7 +140,7 @@ pub fn scrim() -> container::Style {
 
 pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered | button::Status::Active => c::ACCENT.scale_alpha(0.88),
+        button::Status::Hovered | button::Status::Pressed => c::ACCENT.scale_alpha(0.88),
         _ => c::ACCENT,
     };
     button::Style {
@@ -157,7 +157,7 @@ pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
 
 pub fn ghost_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered | button::Status::Active => Some(c::BG_HOVER.into()),
+        button::Status::Hovered | button::Status::Pressed => Some(c::BG_HOVER.into()),
         _ => None,
     };
     button::Style {
@@ -174,7 +174,7 @@ pub fn ghost_button(_theme: &Theme, status: button::Status) -> button::Style {
 
 pub fn outline_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered | button::Status::Active => Some(c::BG_HOVER.into()),
+        button::Status::Hovered | button::Status::Pressed => Some(c::BG_HOVER.into()),
         _ => Some(c::BG_RAISED.into()),
     };
     button::Style {
@@ -233,4 +233,55 @@ pub fn composer_input(_theme: &Theme, status: text_input::Status) -> text_input:
 
 pub fn field_input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     composer_input(_theme, status)
+}
+
+/// 侧栏：比主区浮一层（窗口 → 面板）。
+pub fn sidebar() -> container::Style {
+    container::Style {
+        background: Some(c::BG_PANEL.into()),
+        text_color: Some(c::TEXT_1),
+        ..Default::default()
+    }
+}
+
+/// 状态芯片：淡色底 + 同色字，只表达状态，不做按钮。
+pub fn pill(color: Color) -> container::Style {
+    container::Style {
+        background: Some(color.scale_alpha(0.12).into()),
+        border: iced::Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// 1px 细线（分隔与事件两侧）。
+pub fn rule() -> container::Style {
+    container::Style {
+        background: Some(c::BORDER.into()),
+        ..Default::default()
+    }
+}
+
+/// 侧栏里的会话行：选中用底色区分，不加边框。
+pub fn row_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match (selected, status) {
+            (true, _) => Some(c::BG_HOVER.into()),
+            (false, button::Status::Hovered | button::Status::Pressed) => Some(c::BG_RAISED.into()),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: c::TEXT_1,
+            border: iced::Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: r::CONTROL.into(),
+            },
+            ..Default::default()
+        }
+    }
 }

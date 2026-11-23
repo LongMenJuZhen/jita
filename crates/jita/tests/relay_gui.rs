@@ -62,7 +62,7 @@ fn takeover_claim_fork_and_missing_replica_are_visible() {
     let sessions = node.sessions();
     let fork = sessions.iter().find(|s| s.session_id == "relay-fork3").unwrap();
     assert_eq!(fork.parent.as_deref(), Some("relay"), "分叉会话挂在原会话下");
-    assert_eq!(fork.title, "分叉 · 接力任务 @seq 3");
+    assert_eq!(fork.title, "接力任务（分叉）");
 
     // 丢弃分叉：agent 被拒；不是分叉的会话被拒；人执行后日志移到 discarded/
     use jita_protocol::ops::{Actor, OpError, Operation, OperationRequest, OperationResult};

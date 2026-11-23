@@ -1142,11 +1142,14 @@ impl OpExecutor {
         // 分叉会话是原会话日志的完整拷贝：挂在原会话下面，标题标出分叉点
         let fork = jita_protocol::ops::fork_origin(session_id)
             .filter(|(base, _)| log_path(&self.dir, base).exists());
-        let title = meta.title.unwrap_or_else(|| session_id.to_owned());
+        // 分叉会话没有自己的标题时沿用原会话 id，不把 `-fork<seq>` 露给人
+        let title = meta
+            .title
+            .unwrap_or_else(|| fork.map_or(session_id, |(base, _)| base).to_owned());
         Some(SessionSummary {
             session_id: session_id.to_owned(),
             title: match fork {
-                Some((_, seq)) => format!("分叉 · {title} @seq {seq}"),
+                Some(_) => format!("{title}（分叉）"),
                 None => title,
             },
             workspace: meta.workspace.or(seed_workspace).unwrap_or_default(),
