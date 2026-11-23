@@ -44,6 +44,16 @@ pub enum TimelineRow {
     Epoch {
         seq: u64,
         epoch: u64,
+        /// 这个 epoch 由哪个节点驱动（多机接力写进 EpochBarrier；旧日志没有）
+        driver: Option<String>,
+        /// 自动替补：原 driver 失联后由 `driver` 接管
+        takeover_from: Option<String>,
+        /// 空闲会话被另一台机器开始新回合时接手
+        claimed_from: Option<String>,
+        /// 追平时把本地未推送的旧提交另存成的分叉会话
+        forked: Option<String>,
+        /// 该分叉已经在本机被丢弃（`discarded/` 里有它）
+        fork_discarded: bool,
     },
     Instruction(String),
     Notice(String),
@@ -80,6 +90,10 @@ pub struct SessionProjection {
     pub metrics: TaskMetrics,
     pub degraded: Option<String>,
     pub external_paused: Option<String>,
+    /// 当前 epoch 的 driver 节点（最后一个带 driver 的 EpochBarrier）
+    pub driver: Option<String>,
+    /// 本回合有外部操作在「没有热备在线」时执行（文档 02「当前没有副本」）
+    pub replica_absent: bool,
 }
 
 /// 停止结果由执行器返回：优雅退出、15 秒后强制结束，或本来就没有回合。
@@ -266,10 +280,25 @@ impl NodeHandle {
                         workspace: record.workspace.clone().unwrap_or_default(),
                     });
                 }
-                RecordKind::EpochBarrier => rows.push(TimelineRow::Epoch {
-                    seq: record.seq,
-                    epoch: record.epoch,
-                }),
+                RecordKind::EpochBarrier => {
+                    let field = |k: &str| record.payload[k].as_str().map(str::to_owned);
+                    let fork_discarded = field("forked").is_some_and(|f| {
+                        std::fs::read_dir(self.dir.join("discarded")).is_ok_and(|entries| {
+                            entries.flatten().any(|e| {
+                                e.file_name().to_string_lossy().starts_with(&format!("{f}-"))
+                            })
+                        })
+                    });
+                    rows.push(TimelineRow::Epoch {
+                        fork_discarded,
+                        seq: record.seq,
+                        epoch: record.epoch,
+                        driver: field("driver"),
+                        takeover_from: field("takeover_from"),
+                        claimed_from: field("claimed_from"),
+                        forked: field("forked"),
+                    })
+                }
                 RecordKind::ClientInstruction => {
                     // 文档 15 阶段 F：权限卡片 / hooks 反馈优先；其余是普通指令。
                     let payload = &record.payload;
@@ -355,6 +384,7 @@ impl NodeHandle {
                         rows.push(TimelineRow::Hook(feedback));
                     } else if payload.get("provider_fallback").is_some()
                         || payload.get("external_paused").is_some()
+                        || payload.get("replica_absent").is_some()
                         || payload.get("client_instruction").is_some()
                     {
                         // 降级 / 外部暂停由顶栏芯片表达；内部下发指令不占时间线。
@@ -385,7 +415,11 @@ impl NodeHandle {
             .unwrap_or(0);
         let mut degraded = None;
         let mut external_paused = None;
+        let mut replica_absent = false;
         for record in &replay.records[turn_start..] {
+            if record.payload.get("replica_absent").is_some() {
+                replica_absent = true;
+            }
             if let Some(fallback) = record.payload.get("provider_fallback") {
                 let to = fallback["to"].as_str().unwrap_or("本地模型");
                 let reason = fallback["reason"].as_str().unwrap_or("主模型不可用");
@@ -396,11 +430,19 @@ impl NodeHandle {
             }
         }
 
+        let driver = replay
+            .records
+            .iter()
+            .rev()
+            .filter(|r| r.kind == RecordKind::EpochBarrier)
+            .find_map(|r| r.payload["driver"].as_str().map(str::to_owned));
         SessionProjection {
             rows,
             metrics,
             degraded,
             external_paused,
+            driver,
+            replica_absent,
         }
     }
 
@@ -486,6 +528,22 @@ impl NodeHandle {
                 had_active_turn,
             }),
             OperationResult::Ok(other) => Err(anyhow!("停止回合返回了意外结果: {other:?}")),
+            OperationResult::Err(error) => Err(anyhow!(describe_op_error(&error))),
+        }
+    }
+
+    /// 丢弃分叉会话：走统一执行器的 `DiscardFork`（只能由人执行）。
+    pub fn discard_fork(&self, session: &str) -> Result<String> {
+        let request = OperationRequest {
+            request_id: next_request_id("gui-discard"),
+            actor: Actor::Human,
+            op: Operation::DiscardFork {
+                session_id: session.to_owned(),
+            },
+        };
+        match self.execute(request) {
+            OperationResult::Ok(OpOutput::ForkDiscarded { moved_to, .. }) => Ok(moved_to),
+            OperationResult::Ok(other) => Err(anyhow!("丢弃分叉返回了意外结果: {other:?}")),
             OperationResult::Err(error) => Err(anyhow!(describe_op_error(&error))),
         }
     }

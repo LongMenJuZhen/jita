@@ -356,7 +356,7 @@ impl MultiDriver {
         let has_peers = peers.as_ref().map(|p| !p.is_empty()).unwrap_or(true);
         let peers = peers.unwrap_or_default();
 
-        crate::node::multi::catch_up_before_turn(&cfg.dir, &session, &cfg.workspace).await?;
+        let caught = crate::node::multi::catch_up_before_turn(&cfg.dir, &session, &cfg.workspace).await?;
         // 开始回合 = 取得租约。空闲会话（上个 driver 已释放）由本节点接手时
         // coordinator 把 epoch 加 1；本地日志先写 EpochBarrier，之后的记录都带新 epoch。
         let log_epoch = existing_session_epoch(&cfg.dir, &session)?;
@@ -365,7 +365,15 @@ impl MultiDriver {
             let path = jita_core::log_path(&cfg.dir, &session);
             if path.exists() {
                 let (mut log, _) = jita_core::SessionLog::open(&path, &session, log_epoch)?;
-                log.set_epoch(epoch)?;
+                let mut info = serde_json::Map::new();
+                info.insert("driver".into(), multi.node.clone().into());
+                if let Some(prev) = caught.previous.clone() {
+                    info.insert("claimed_from".into(), prev.into());
+                }
+                if let Some(f) = caught.forked.clone() {
+                    info.insert("forked".into(), f.into());
+                }
+                log.set_epoch_with(epoch, info)?;
             }
         }
         let mut lease = DriverLease::start(&session, &multi.node, epoch, has_peers, client.clone());

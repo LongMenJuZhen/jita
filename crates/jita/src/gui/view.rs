@@ -337,6 +337,40 @@ fn group_heading(label: &str, count: usize, color: iced::Color) -> Element<'stat
     .into()
 }
 
+/// 顶栏的副本芯片：单机 / 多机时其他节点是热备 / 本回合外部操作没有副本确认。
+fn replica_chip(state: &State) -> (String, iced::Color) {
+    if state.cloud.snapshot.mode != "multi" {
+        return ("单机".to_owned(), c::TEXT_3);
+    }
+    if state.replica_absent {
+        return ("当前没有副本 · 外部操作未经热备确认".to_owned(), c::WARN);
+    }
+    if state
+        .selected
+        .as_deref()
+        .and_then(jita_protocol::ops::fork_origin)
+        .is_some()
+    {
+        return ("分叉 · 只在本机".to_owned(), c::WARN);
+    }
+    // 热备 = 池里除当前 driver 以外的节点；本机是热备时标出来
+    let me = state.cloud.snapshot.node.as_str();
+    let driver = state.driver.as_deref().unwrap_or(me);
+    let others: Vec<String> = state
+        .cloud
+        .snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.as_str() != driver)
+        .map(|n| if n == me { format!("{n}（本机）") } else { n.clone() })
+        .collect();
+    if others.is_empty() {
+        ("多机 · 没有热备".to_owned(), c::TEXT_3)
+    } else {
+        (format!("多机 · 热备 {}", others.join("、")), c::TEXT_3)
+    }
+}
+
 fn session_button<'a>(state: &'a State, session: &'a SessionSummary) -> Element<'a, Message> {
     let selected = state.selected.as_deref() == Some(session.session_id.as_str());
     let pending = state.pending_for(&session.session_id).next().is_some();
@@ -351,12 +385,16 @@ fn session_button<'a>(state: &'a State, session: &'a SessionSummary) -> Element<
     } else {
         c::TEXT_3
     };
+    let forked = jita_protocol::ops::fork_origin(&session.session_id).is_some()
+        && session.parent.is_some();
     let status = if stopping {
         "正在停止…"
     } else if running {
         "运行中"
     } else if pending {
         "需要你处理"
+    } else if forked {
+        "分叉 · 丢弃还是继续由你决定"
     } else {
         "最近"
     };
@@ -374,7 +412,7 @@ fn session_button<'a>(state: &'a State, session: &'a SessionSummary) -> Element<
                 text(truncate(&session.title, 24))
                     .size(fs::SMALL)
                     .color(if selected { c::TEXT_1 } else { c::TEXT_2 }),
-                text(status).size(fs::META).color(if pending {
+                text(status).size(fs::META).color(if pending || forked {
                     c::WARN
                 } else {
                     c::TEXT_3
@@ -494,8 +532,11 @@ fn session_header(state: &State) -> Element<'_, Message> {
         .map(|s| s.title.clone())
         .or_else(|| state.selected.clone())
         .unwrap_or_default();
-    let driver = session
-        .and_then(|s| s.driver.clone())
+    let driver = state
+        .driver
+        .clone()
+        .filter(|_| state.cloud.snapshot.mode == "multi")
+        .or_else(|| session.and_then(|s| s.driver.clone()).filter(|d| d != "local"))
         .unwrap_or_else(|| {
             if state.cloud.snapshot.mode == "multi" && !state.cloud.snapshot.node.is_empty() {
                 state.cloud.snapshot.node.clone()
@@ -504,16 +545,12 @@ fn session_header(state: &State) -> Element<'_, Message> {
             }
         });
     let epoch = state.selected_epoch();
-    let replica = if state.cloud.snapshot.mode == "multi" {
-        "多机 · 见节点".to_owned()
-    } else {
-        "单机".to_owned()
-    };
+    let (replica, replica_color) = replica_chip(state);
 
     let mut top = row![
         text(title).size(fs::TITLE).color(c::TEXT_1),
         chip(format!("{driver} · epoch {epoch}"), c::ACCENT),
-        chip(replica, c::TEXT_3),
+        chip(replica, replica_color),
     ]
     .spacing(sp::S2)
     .align_y(Alignment::Center);
@@ -524,6 +561,17 @@ fn session_header(state: &State) -> Element<'_, Message> {
         top = top.push(chip(reason.clone(), c::WARN));
     }
     top = top.push(Space::new().width(Length::Fill));
+    // 分叉会话：继续就直接发消息；不要了就丢弃（日志移到 discarded/，可找回）
+    if session.is_some_and(|s| s.parent.is_some())
+        && jita_protocol::ops::fork_origin(state.selected.as_deref().unwrap_or_default()).is_some()
+    {
+        top = top.push(
+            button(text("丢弃分叉").size(fs::SMALL))
+                .on_press(Message::DiscardFork)
+                .style(outline_button)
+                .padding([sp::S1, sp::S3]),
+        );
+    }
 
     let stopping = state.stopping();
     let running = state.running();
@@ -619,6 +667,26 @@ fn empty_state(state: &State) -> Element<'_, Message> {
     .into()
 }
 
+/// 时间线里换 epoch 的一行：说清楚是谁、为什么接手（文档 02 第 5 步「S 已由 pc 接管」）。
+fn epoch_label(
+    seq: u64,
+    epoch: u64,
+    driver: &Option<String>,
+    takeover_from: &Option<String>,
+    claimed_from: &Option<String>,
+) -> String {
+    match (driver, takeover_from, claimed_from) {
+        (Some(d), Some(from), _) => {
+            format!("{from} 失联 · 已由 {d} 接管 · 从 seq {seq} 继续（epoch {epoch}）")
+        }
+        (Some(d), None, Some(from)) => {
+            format!("{d} 接手（上一回合在 {from}）· 从 seq {seq} 继续（epoch {epoch}）")
+        }
+        (Some(d), None, None) => format!("由 {d} 驱动 · 从 seq {seq} 继续（epoch {epoch}）"),
+        _ => format!("epoch → {epoch} · 从 seq {seq} 继续"),
+    }
+}
+
 fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
     match item {
         TimelineRow::User(t) => container(
@@ -664,8 +732,40 @@ fn timeline_row(item: &TimelineRow) -> Element<'_, Message> {
         TimelineRow::Checkpoint { seq, workspace } => {
             separator(format!("检查点 seq {seq} · 工作区 {}", short_hash(workspace)))
         }
-        TimelineRow::Epoch { seq, epoch } => {
-            separator(format!("epoch → {epoch} · 从 seq {seq} 继续"))
+        TimelineRow::Epoch {
+            seq,
+            epoch,
+            driver,
+            takeover_from,
+            claimed_from,
+            forked,
+            fork_discarded,
+        } => {
+            let line = epoch_label(*seq, *epoch, driver, takeover_from, claimed_from);
+            match forked {
+                Some(f) if *fork_discarded => column![
+                    separator(line),
+                    text(format!("当时拆出的分叉会话 {f} 已丢弃（日志在 discarded/ 里）"))
+                        .size(fs::SMALL)
+                        .color(c::TEXT_3),
+                ]
+                .spacing(sp::S1)
+                .into(),
+                // 接手节点上没推出去的旧提交：另存成分叉会话（只在那台机器上），由人决定
+                Some(f) => column![
+                    separator(line),
+                    text(format!(
+                        "{} 上没推出去的提交已另存为分叉会话 {f}（在 {} 的侧栏里决定丢弃还是继续）",
+                        driver.as_deref().unwrap_or("接手节点"),
+                        driver.as_deref().unwrap_or("该节点"),
+                    ))
+                        .size(fs::SMALL)
+                        .color(c::WARN),
+                ]
+                .spacing(sp::S1)
+                .into(),
+                None => separator(line),
+            }
         }
         TimelineRow::Permission {
             seq,

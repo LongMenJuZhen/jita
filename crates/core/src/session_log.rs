@@ -171,15 +171,22 @@ impl SessionLog {
     /// 接管后切到 coordinator 发来的新 epoch，并在日志里留下 EpochBarrier。
     /// 之后所有记录的 epoch 都是新值；旧 driver 的批次会被热备拒收。
     pub fn set_epoch(&mut self, epoch: Epoch) -> Result<()> {
+        self.set_epoch_with(epoch, serde_json::Map::new())
+    }
+
+    /// 同 `set_epoch`，并在 EpochBarrier 里记下谁接手、从谁接管等说明
+    /// （`driver` / `takeover_from` / `claimed_from` / `forked`），供客户端展示。
+    pub fn set_epoch_with(
+        &mut self,
+        epoch: Epoch,
+        mut info: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
         if epoch <= self.epoch {
             bail!("epoch 必须递增：{} -> {}", self.epoch, epoch);
         }
         self.epoch = epoch;
-        self.append(
-            RecordKind::EpochBarrier,
-            serde_json::json!({ "epoch": epoch }),
-            |_| {},
-        )?;
+        info.insert("epoch".into(), epoch.into());
+        self.append(RecordKind::EpochBarrier, serde_json::Value::Object(info), |_| {})?;
         Ok(())
     }
 

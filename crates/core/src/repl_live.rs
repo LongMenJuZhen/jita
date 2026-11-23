@@ -579,10 +579,14 @@ impl StandbyHub {
     }
 
     /// 被授予租约后成为 driver：写 EpochBarrier（新 epoch），不再当这个会话的热备。
-    pub fn promote(&self, session_id: &str, new_epoch: Epoch) -> Result<()> {
+    pub fn promote(&self, session_id: &str, new_epoch: Epoch, me: &str) -> Result<()> {
         let mut entries = self.entries.lock().unwrap();
         let mut entry = entries.remove(session_id).context("没有该会话的副本")?;
-        entry.repl.promote(new_epoch)?;
+        let mut info = serde_json::Map::new();
+        info.insert("driver".into(), me.into());
+        info.insert("takeover_from".into(), entry.driver.clone().into());
+        info.insert("from_seq".into(), entry.repl.last_seq().into());
+        entry.repl.promote_with(new_epoch, info)?;
         self.driving.lock().unwrap().insert(session_id.to_owned());
         Ok(())
     }

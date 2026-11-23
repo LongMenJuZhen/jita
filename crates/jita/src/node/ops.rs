@@ -258,11 +258,53 @@ impl OpExecutor {
             Operation::HandOver { .. } => OperationResult::Err(OpError::Unreachable {
                 what: "单机没有可交接的节点".into(),
             }),
+            Operation::DiscardFork { session_id } => self.discard_fork(session_id),
             Operation::WaitFor {
                 condition,
                 timeout_ms,
             } => self.wait_for(condition, *timeout_ms),
         }
+    }
+
+    /// 丢弃分叉：只认 `<会话>-fork<seq>` 且原会话存在；正在跑回合时拒绝。
+    /// 日志和工作区种子移到 `discarded/`，不直接删除，误操作还能找回。
+    fn discard_fork(&self, session_id: &str) -> OperationResult {
+        if let Err(e) = validate_session_id(session_id) {
+            return OperationResult::Err(e);
+        }
+        let Some((base, _)) = jita_protocol::ops::fork_origin(session_id) else {
+            return invalid(format!("{session_id} 不是分叉会话"));
+        };
+        if !log_path(&self.dir, base).exists() {
+            return invalid(format!("{session_id} 的原会话 {base} 不存在，不按分叉处理"));
+        }
+        let log = log_path(&self.dir, session_id);
+        if !log.exists() {
+            return not_found(format!("分叉会话 {session_id} 不存在"));
+        }
+        if self.turn_running(session_id) {
+            return invalid("该分叉会话有回合在跑，先停止再丢弃");
+        }
+        let trash = self.dir.join("discarded");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let target = trash.join(format!("{session_id}-{stamp}.hlog"));
+        let moved = std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(&log, &target));
+        if let Err(e) = moved {
+            return invalid(format!("移动分叉日志失败: {e}"));
+        }
+        for ext in ["workspace", "draft"] {
+            let side = self.dir.join(format!("{session_id}.{ext}"));
+            if side.exists() {
+                let _ = std::fs::rename(&side, trash.join(format!("{session_id}-{stamp}.{ext}")));
+            }
+        }
+        OperationResult::Ok(OpOutput::ForkDiscarded {
+            session_id: session_id.to_owned(),
+            moved_to: target.display().to_string(),
+        })
     }
 
     // ---------------------------------------------------------- 会话创建与查询
@@ -1097,11 +1139,18 @@ impl OpExecutor {
             (Vec::new(), 0, 0)
         };
         let meta = session_meta(&records);
+        // 分叉会话是原会话日志的完整拷贝：挂在原会话下面，标题标出分叉点
+        let fork = jita_protocol::ops::fork_origin(session_id)
+            .filter(|(base, _)| log_path(&self.dir, base).exists());
+        let title = meta.title.unwrap_or_else(|| session_id.to_owned());
         Some(SessionSummary {
             session_id: session_id.to_owned(),
-            title: meta.title.unwrap_or_else(|| session_id.to_owned()),
+            title: match fork {
+                Some((_, seq)) => format!("分叉 · {title} @seq {seq}"),
+                None => title,
+            },
             workspace: meta.workspace.or(seed_workspace).unwrap_or_default(),
-            parent: meta.parent,
+            parent: fork.map(|(base, _)| base.to_owned()).or(meta.parent),
             agent: meta.agent,
             driver: has_log.then(|| LOCAL_NODE.to_owned()),
             last_seq,

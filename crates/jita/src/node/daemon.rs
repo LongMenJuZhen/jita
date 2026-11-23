@@ -270,7 +270,7 @@ async fn standby_watch(
             // 接管：副本写 EpochBarrier（新 epoch），然后从副本日志续跑。
             // 未完成的工具调用按重做规则处理（内部重做、外部先核对）。
             let result = hub
-                .promote(&v.session_id, st.epoch)
+                .promote(&v.session_id, st.epoch, &multi.node)
                 .and_then(|()| executor.resume_session(&v.session_id, &spec));
             match result {
                 Ok(()) => {

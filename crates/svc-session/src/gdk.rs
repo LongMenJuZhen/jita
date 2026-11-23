@@ -635,7 +635,21 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             match &self.runtime.replica {
                 Some(ack) => {
                     let seq = self.runtime.log.lock().unwrap().next_seq().saturating_sub(1);
-                    !ack.wait_acked(seq, Duration::from_secs(10)).await
+                    let blocked = !ack.wait_acked(seq, Duration::from_secs(10)).await;
+                    if !blocked && !ack.peers_online() {
+                        // 文档 02：没有热备在线时照常执行，但要让客户端提示「当前没有副本」
+                        self.runtime
+                            .log
+                            .lock()
+                            .unwrap()
+                            .append(
+                                RecordKind::ClientInstruction,
+                                json!({ "replica_absent": { "tool": tool_name } }),
+                                |_| {},
+                            )
+                            .map_err(|e| ErrorData::internal_error(format!("gate: {e}"), None))?;
+                    }
+                    blocked
                 }
                 None => false,
             }

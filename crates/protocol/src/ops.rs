@@ -59,6 +59,11 @@ pub enum Operation {
         session_id: String,
         to_node: String,
     },
+    /// 丢弃分叉会话（文档 02「旧 driver 回来了」）：只对 `<会话>-fork<seq>` 有效，
+    /// 日志移到 `discarded/` 而不是删除；只能由人执行。
+    DiscardFork {
+        session_id: String,
+    },
     /// 等待必须带截止时间；到期返回 [`OpError::Timeout`]，不能无限挂住。
     WaitFor {
         condition: WaitCondition,
@@ -105,6 +110,16 @@ pub struct SessionSummary {
     pub driver: Option<String>,
     pub last_seq: Seq,
     pub epoch: Epoch,
+}
+
+/// 分叉会话的命名约定 `<会话>-fork<seq>`（文档 02「旧 driver 回来了」）：
+/// 返回原会话 id 和分叉点 seq。
+pub fn fork_origin(session_id: &str) -> Option<(&str, Seq)> {
+    let (base, seq) = session_id.rsplit_once("-fork")?;
+    if base.is_empty() || seq.is_empty() || !seq.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((base, seq.parse().ok()?))
 }
 
 /// 单个会话的详情：摘要之外带上直接子会话 id。
@@ -165,6 +180,11 @@ pub enum OpOutput {
     HandedOver {
         session_id: String,
         to_node: String,
+    },
+    ForkDiscarded {
+        session_id: String,
+        /// 日志移到了哪里（可以手动找回）
+        moved_to: String,
     },
     Event {
         event: Event,
@@ -286,6 +306,9 @@ pub fn may_perform(actor: &Actor, op: &Operation) -> Result<(), OpError> {
         }),
         (Actor::Agent { .. }, Operation::HandOver { .. }) => Err(OpError::Denied {
             reason: "会话交接受责任归属影响，只能由人发起".into(),
+        }),
+        (Actor::Agent { .. }, Operation::DiscardFork { .. }) => Err(OpError::Denied {
+            reason: "丢弃分叉会丢掉旧 driver 没推出去的提交，只能由人决定".into(),
         }),
         (Actor::Agent { .. }, _) => Ok(()),
     }

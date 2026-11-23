@@ -255,6 +255,19 @@ fn tool_defs() -> Vec<Tool> {
             })),
         ),
         Tool::new(
+            "discard_fork",
+            "丢弃分叉会话 `<会话>-fork<seq>`（只能由人执行；agent 调用被拒）。日志移到 discarded/，不直接删除。",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "request_id": {"type": "string"},
+                    "session_id": {"type": "string"}
+                },
+                "required": ["request_id", "session_id"],
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
             "wait_for",
             "阻塞等待会话条件或 timeout_ms 到期（人或 agent 都可），调用方不需要轮询。\
              到期返回 Timeout。condition 是合同 JSON，例如 \
@@ -299,6 +312,7 @@ mod tests {
                 "list_nodes",
                 "decide",
                 "hand_over",
+                "discard_fork",
                 "wait_for",
             ]
         );

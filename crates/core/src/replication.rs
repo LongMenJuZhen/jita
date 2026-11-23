@@ -250,12 +250,21 @@ impl StandbyReplicator {
     /// 接管：coordinator 发来新租约后，热备成为新 driver。
     /// 从自己的副本打开会话日志，写入 EpochBarrier，之后所有记录带新 epoch。
     pub fn promote(&mut self, new_epoch: Epoch) -> Result<crate::session_log::SessionLog> {
+        self.promote_with(new_epoch, serde_json::Map::new())
+    }
+
+    /// 同 `promote`，EpochBarrier 里带上接管说明（新 driver、原 driver、从哪个 seq 继续）。
+    pub fn promote_with(
+        &mut self,
+        new_epoch: Epoch,
+        info: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<crate::session_log::SessionLog> {
         let (mut log, _) = crate::session_log::SessionLog::open(
             &self.log_path,
             &self.session_id,
             new_epoch,
         )?;
-        log.set_epoch(new_epoch)?;
+        log.set_epoch_with(new_epoch, info)?;
         self.current_epoch = new_epoch;
         Ok(log)
     }

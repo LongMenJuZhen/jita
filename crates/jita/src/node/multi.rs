@@ -183,9 +183,16 @@ impl RunSpec {
 /// coordinator 上的持有人不是本节点时，先从它（连不上就试其他节点）逐条拉取。
 /// 都连不上时照常开始并告警：之后对方回来推送时，多出的旧提交会拆成分叉会话，
 /// 不会丢。单机时什么都不做。
-pub async fn catch_up_before_turn(dir: &Path, session: &str, workspace: &Path) -> Result<()> {
+/// 开始回合前追平的结果：上一个持有人（不是本节点时）和拆出的分叉会话。
+#[derive(Clone, Debug, Default)]
+pub struct CatchUp {
+    pub previous: Option<String>,
+    pub forked: Option<String>,
+}
+
+pub async fn catch_up_before_turn(dir: &Path, session: &str, workspace: &Path) -> Result<CatchUp> {
     let Some(multi) = MultiNode::load()? else {
-        return Ok(());
+        return Ok(CatchUp::default());
     };
     let client = multi.client.clone();
     let sid = session.to_owned();
@@ -195,13 +202,14 @@ pub async fn catch_up_before_turn(dir: &Path, session: &str, workspace: &Path) -
     )
     .await;
     let Ok(Ok(Ok(st))) = status else {
-        return Ok(()); // coordinator 不可达：交给租约降级规则
+        return Ok(CatchUp::default()); // coordinator 不可达：交给租约降级规则
     };
     if st.holder == multi.node || st.holder == jita_arbiter::BOOTSTRAP_HOLDER {
-        return Ok(());
+        return Ok(CatchUp::default());
     }
+    let mut out = CatchUp { previous: Some(st.holder.clone()), forked: None };
     let Ok(mut peers) = multi.peers().await else {
-        return Ok(());
+        return Ok(out);
     };
     // 上一个持有人优先，其次按副本 seq 从新到旧
     peers.sort_by_key(|p| {
@@ -218,6 +226,7 @@ pub async fn catch_up_before_turn(dir: &Path, session: &str, workspace: &Path) -
             Ok((seq, forked)) => {
                 if let Some(f) = forked {
                     eprintln!("jita: {session} 本地有未推送的旧提交，已另存为分叉会话 {f}");
+                    out.forked = Some(f);
                 }
                 eprintln!("jita: {session} 已从 {} 追平到 seq {seq}", peer.name);
                 done = true;
@@ -230,11 +239,11 @@ pub async fn catch_up_before_turn(dir: &Path, session: &str, workspace: &Path) -
     if !done {
         eprintln!("jita: {session} 上一个持有人 {} 不可达，在本地副本上继续", st.holder);
     }
-    Ok(())
+    Ok(out)
 }
 
 /// 同步调用方（执行器）用：在独立线程的运行时里跑，避免嵌套 tokio 运行时。
-pub fn catch_up_before_turn_blocking(dir: &Path, session: &str, workspace: &Path) -> Result<()> {
+pub fn catch_up_before_turn_blocking(dir: &Path, session: &str, workspace: &Path) -> Result<CatchUp> {
     let (dir, session, workspace) = (dir.to_owned(), session.to_owned(), workspace.to_owned());
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()

@@ -129,6 +129,10 @@ pub struct State {
     pub degraded: Option<String>,
     /// 当前回合的外部操作暂停说明；恢复/新回合后消失。
     pub external_paused: Option<String>,
+    /// 当前会话由哪个节点驱动（多机接力后可能不是本机）
+    pub driver: Option<String>,
+    /// 本回合有外部操作在没有热备在线时执行
+    pub replica_absent: bool,
     pub draft: String,
     pub overlay: Overlay,
     /// 设置弹窗的分类
@@ -183,6 +187,8 @@ impl State {
         let external_paused = projection
             .as_ref()
             .and_then(|p| p.external_paused.clone());
+        let driver = projection.as_ref().and_then(|p| p.driver.clone());
+        let replica_absent = projection.as_ref().is_some_and(|p| p.replica_absent);
         let draft = selected
             .as_deref()
             .map(|s| load_draft(&node.dir, s))
@@ -229,6 +235,8 @@ impl State {
             metrics,
             degraded,
             external_paused,
+            driver,
+            replica_absent,
             draft,
             overlay: Overlay::None,
             settings_tab: SettingsTab::Provider,
@@ -334,11 +342,15 @@ impl State {
             self.metrics = projection.metrics;
             self.degraded = projection.degraded;
             self.external_paused = projection.external_paused;
+            self.driver = projection.driver;
+            self.replica_absent = projection.replica_absent;
         } else {
             self.timeline.clear();
             self.metrics = TaskMetrics::default();
             self.degraded = None;
             self.external_paused = None;
+            self.driver = None;
+            self.replica_absent = false;
         }
     }
 }
@@ -419,6 +431,8 @@ pub enum Message {
     SettingsSearch(String),
     CloudJoinUrl(String),
     CloudRefresh(CloudSnapshot),
+    /// 丢弃当前选中的分叉会话
+    DiscardFork,
     CloudDeploy,
     CloudJoin,
     CloudTest,
@@ -453,13 +467,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 };
             }
             state.refresh();
-            // 设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新一次 coordinator 状态
-            if state.overlay == Overlay::Settings
-                && !state.cloud.busy
+            // coordinator 状态：设置页（含「多机 · Cloudflare」分区）打开时每 5 秒刷新，
+            // 平时每 30 秒刷新，启动后第一次立即刷新。顶栏的单机 / 多机、热备节点都读它；
+            // 原来只在设置页打开时刷新，主窗口配置了多机也一直显示「单机」。
+            let every = if state.overlay == Overlay::Settings { 5 } else { 30 };
+            if !state.cloud.busy
                 && state
                     .cloud
                     .last_poll
-                    .map(|t| t.elapsed().as_secs() >= 5)
+                    .map(|t| t.elapsed().as_secs() >= every)
                     .unwrap_or(true)
             {
                 state.cloud.last_poll = Some(Instant::now());
@@ -514,6 +530,19 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::Submit => submit(state),
         Message::StopTurn => stop_turn(state),
+        Message::DiscardFork => {
+            if let Some(session) = state.selected.clone() {
+                match state.node.discard_fork(&session) {
+                    Ok(moved) => {
+                        state.notice = Some(format!("已丢弃分叉 {session}（日志移到 {moved}）"));
+                        state.selected = None;
+                    }
+                    Err(e) => state.notice = Some(format!("丢弃分叉失败：{e}")),
+                }
+                state.refresh();
+            }
+            Task::none()
+        }
         Message::StopDone {
             session_id,
             result,
