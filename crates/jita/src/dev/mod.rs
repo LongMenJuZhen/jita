@@ -5,7 +5,6 @@
 pub mod coordinator_sim;
 
 use anyhow::{Context, Result};
-use jita_core::config;
 use jita_core::coordinator::{CoordinatorClient, DriverLease};
 use jita_protocol::RecordKind;
 use serde_json::{Value, json};
@@ -18,7 +17,6 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::cli::DevCommand;
-use crate::cloud::http_client::HttpCoordinatorClient;
 
 pub fn run(cmd: DevCommand) -> Result<()> {
     match cmd {
@@ -83,14 +81,20 @@ pub fn run(cmd: DevCommand) -> Result<()> {
                 let cancel = jita_session::gdk::new_cancel_token();
                 let stopped = Arc::new(AtomicBool::new(false));
                 install_signal_handlers(cancel.clone(), stopped.clone())?;
-                let lease = configured_lease(&cfg.session_id, &cfg.dir).await?;
+                let mut driver = MultiDriver::start(&cfg).await?;
+                let lease = driver.as_mut().and_then(|d| d.lease.take());
                 let report = jita_session::gdk::run_gdk_with_cancel_and_lease(
                     &cfg,
                     cancel,
                     lease,
                 )
-                .await?;
-                Ok::<_, anyhow::Error>((report, stopped.load(Ordering::SeqCst)))
+                .await;
+                // 回合结束（正常完成或被停止）：追平热备、释放租约。出错时不释放，
+                // 让租约过期后由热备接管（与进程崩溃同样处理）。
+                if let Some(d) = driver {
+                    d.finish(report.is_ok()).await;
+                }
+                Ok::<_, anyhow::Error>((report?, stopped.load(Ordering::SeqCst)))
             });
             // 取消后阻塞工具可能还卡在底层命令里。进程要按「停止」及时退出，
             // 不能为了等阻塞线程而无限挂住；工具自身的截止时间负责清理子进程。
@@ -254,12 +258,14 @@ pub fn run(cmd: DevCommand) -> Result<()> {
             state,
             fail_after,
             clock_skew_ms,
+            alarm,
         } => coordinator_sim::run(&coordinator_sim::SimOptions {
             port,
             setup_token,
             state,
             fail_after,
             clock_skew_ms,
+            alarm,
         })?,
     }
     Ok(())
@@ -325,42 +331,148 @@ fn install_signal_handlers(
     Ok(())
 }
 
-/// 配置了 coordinator 时构造真实租约：身份用于签名，名册决定「有没有可替补的
-/// 节点」，续约在 `DriverLease` 的后台线程里跑，回合热路径不联网。
-async fn configured_lease(session: &str, dir: &Path) -> Result<Option<DriverLease>> {
-    let Some(settings) = config::effective_coordinator() else {
-        return Ok(None);
-    };
-    let node = if settings.node_name.trim().is_empty() {
-        "local".to_owned()
-    } else {
-        settings.node_name.clone()
-    };
-    let secret = crate::cloud::cli::load_identity_public(&node)?;
-    let client: Arc<dyn CoordinatorClient> =
-        Arc::new(HttpCoordinatorClient::new(&settings.url, &node, secret));
+/// 多机 driver：真实租约 + 向热备实时推送会话（文档 02）。
+/// 未配置 coordinator 时为 None，单机行为不变。
+struct MultiDriver {
+    lease: Option<DriverLease>,
+    status: jita_core::coordinator::LeaseStatusHandle,
+    client: Arc<dyn CoordinatorClient>,
+    node: String,
+    session: String,
+    pusher: Option<jita_core::repl_live::Pusher>,
+}
 
-    // 名册查询只在启动时做一次，给等待设截止时间；查不到时按最保守的
-    // 「可能有替补节点」处理，避免多机断网时误放行外部副作用。
-    let probe_client = client.clone();
-    let probe_node = node.clone();
-    let has_peers = match tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || probe_client.pool_nodes()),
+impl MultiDriver {
+    async fn start(cfg: &jita_session::M0Config) -> Result<Option<Self>> {
+        use crate::node::multi::{MultiNode, RunSpec};
+        let Some(multi) = MultiNode::load()? else {
+            return Ok(None);
+        };
+        let session = cfg.session_id.clone();
+        let client = multi.dyn_client();
+        // 名册只在启动时查一次；查不到时按最保守的「可能有替补节点」处理，
+        // 避免多机断网时误放行外部副作用。
+        let peers = multi.peers().await;
+        let has_peers = peers.as_ref().map(|p| !p.is_empty()).unwrap_or(true);
+        let peers = peers.unwrap_or_default();
+
+        crate::node::multi::catch_up_before_turn(&cfg.dir, &session, &cfg.workspace).await?;
+        // 开始回合 = 取得租约。空闲会话（上个 driver 已释放）由本节点接手时
+        // coordinator 把 epoch 加 1；本地日志先写 EpochBarrier，之后的记录都带新 epoch。
+        let log_epoch = existing_session_epoch(&cfg.dir, &session)?;
+        let epoch = acquire(&client, &session, &multi.node, log_epoch).await?;
+        if epoch > log_epoch {
+            let path = jita_core::log_path(&cfg.dir, &session);
+            if path.exists() {
+                let (mut log, _) = jita_core::SessionLog::open(&path, &session, log_epoch)?;
+                log.set_epoch(epoch)?;
+            }
+        }
+        let mut lease = DriverLease::start(&session, &multi.node, epoch, has_peers, client.clone());
+        let mut pusher = None;
+        if !peers.is_empty() {
+            let endpoint = jita_core::repl_live::bind_dialer(multi.secret).await?;
+            let run = serde_json::to_value(RunSpec::from_config(cfg))?;
+            let p = jita_core::repl_live::Pusher::spawn(
+                endpoint,
+                peers.iter().map(|p| p.to_peer()).collect(),
+                &jita_core::log_path(&cfg.dir, &session),
+                &session,
+                &cfg.workspace,
+                Some(run),
+            );
+            lease = lease.with_replica(p.ack.clone());
+            pusher = Some(p);
+        }
+        Ok(Some(Self {
+            status: lease.status_handle(),
+            lease: Some(lease),
+            client,
+            node: multi.node,
+            session,
+            pusher,
+        }))
+    }
+
+    async fn finish(self, release: bool) {
+        // 续约线程随租约对象一起在 run_gdk 结束时停掉；先追平再释放，
+        // 热备拿到最后一条记录之后才知道会话空闲。
+        if let Some(p) = &self.pusher {
+            if !p.flush(Duration::from_secs(10)).await {
+                eprintln!("jita agent-run: 回合结束时仍有记录没被热备确认");
+            }
+        }
+        let status = self.status.status();
+        let released = release
+            && !matches!(
+                status.phase,
+                jita_core::coordinator::LeasePhase::Forked | jita_core::coordinator::LeasePhase::Rejected
+            )
+            && {
+                let client = self.client.clone();
+                let session = self.session.clone();
+                let req = jita_protocol::coordinator::RenewRequest { node: self.node.clone(), epoch: status.epoch };
+                matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        tokio::task::spawn_blocking(move || client.release(&session, &req)),
+                    )
+                    .await,
+                    Ok(Ok(Ok(())))
+                )
+            };
+        if let Some(p) = self.pusher {
+            p.finish(released.then_some(status.epoch)).await;
+        }
+    }
+}
+
+/// 开始回合时取得租约，返回本回合使用的 epoch。
+/// - 拿到：用 coordinator 的 epoch（空闲会话被本节点接手时会加 1）；
+/// - 另一个节点正在运行这个会话：报错退出，不写任何东西；
+/// - coordinator 不可达或其他拒绝：沿用本地 epoch，交给续约线程按降级表处理
+///   （内部工作继续，外部副作用按隔离期暂停）。
+async fn acquire(
+    client: &Arc<dyn CoordinatorClient>,
+    session: &str,
+    node: &str,
+    log_epoch: u64,
+) -> Result<u64> {
+    let req = jita_protocol::coordinator::RenewRequest { node: node.to_owned(), epoch: log_epoch };
+    let c = client.clone();
+    let s = session.to_owned();
+    let reply = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || c.renew(&s, &req)),
     )
-    .await
-    {
-        Ok(Ok(Ok(reply))) => reply
-            .nodes
-            .iter()
-            .any(|candidate| candidate.approved && candidate.name != probe_node),
-        _ => true,
-    };
-
-    let epoch = existing_session_epoch(dir, session)?;
-    Ok(Some(DriverLease::start(
-        session, &node, epoch, has_peers, client,
-    )))
+    .await;
+    match reply {
+        Ok(Ok(Ok(r))) if r.ok => Ok(r.epoch.max(log_epoch)),
+        Ok(Ok(Ok(r))) => {
+            let c = client.clone();
+            let s = session.to_owned();
+            let status = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::task::spawn_blocking(move || c.status(&s)),
+            )
+            .await;
+            if let Ok(Ok(Ok(st))) = status {
+                if st.active && st.holder != node && st.holder != jita_arbiter::BOOTSTRAP_HOLDER {
+                    anyhow::bail!(
+                        "会话 {session} 正由 {} 驱动（epoch {}），本节点不能同时运行",
+                        st.holder,
+                        st.epoch
+                    );
+                }
+            }
+            eprintln!(
+                "jita agent-run: 租约被拒（{}），沿用本地 epoch {log_epoch}",
+                r.error.unwrap_or_default()
+            );
+            Ok(log_epoch)
+        }
+        _ => Ok(log_epoch),
+    }
 }
 
 /// 已有会话沿用日志里的 epoch；新会话从 coordinator 的引导 epoch 0 开始。

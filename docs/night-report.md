@@ -77,13 +77,52 @@
   - 子会话只缩进 8px；
   - 会话 id 从标题派生（"子任务 A" 的 id 是 `a`）。
 - **`m0_cancelled_tool_…` 偏弱**：取消可能发生在 shell 启动之前，所以这个用例没能可靠地证明"取消时杀进程组"。真窗口里的 `Ctrl+.` 验收证明了这一点。
-- **单机 `HandOver` 只返回 `Unreachable`**：多机交接没做。
+- **单机 `HandOver` 只返回 `Unreachable`**：主动交接没做。多机接力见下文追加一节。
 - **安全提醒**：今晚 `~/.codex/config.toml` 的 `env_key` 一度被填成了 key 本身，所以这个 OpenCode key 的明文出现在 Codex 插件的任务日志里。建议到 OpenCode 控制台换一个新 key。
+
+## 追加：多机接力接进 `jita`（2026-11-23 白天）
+
+昨晚的报告没写清楚一件事：节点之间的会话复制只有库和测试，`jita` 本身没有调用。所以当时只有租约裁决能用，替补节点上没有日志、工作区和浏览器状态，没有东西可以续跑。现在这部分接上了：
+
+| 部分 | 做了什么 |
+| --- | --- |
+| 租约语义 | 租约加"运行中"标记。driver 回合正常结束时释放（`POST /s/{id}/release`），空闲会话不做自动替补，否则 alarm 会让租约在节点间来回跳。任何节点开始回合时，`renew` 直接接手空闲会话：换节点 epoch 加 1，并记交接事件。worker、模拟器、仲裁共用同一份代码 |
+| 复制通道 | `repl_live`：driver（agent-run）每写一条记录就经 iroh 推一个批次，带工作区快照、浏览器状态文件和续跑参数，每 3 秒一次心跳。热备（daemon）只接受名册里已批准节点的连接，拒收旧 epoch。双方用节点身份作为 iroh 密钥；默认经 n0 查地址，`peers.json` 地址簿和 `JITA_IROH_LOCAL=1` 用于局域网、离线和本机验收 |
+| 接管 | 热备上报副本 seq。driver 安静超过 10 秒时，每 2 秒查一次 coordinator；发现持有人已换成自己，就把副本升级为 driver，按传来的参数续跑 |
+| 旧 driver 回来 | 开始回合前先从上一个持有人逐条追平，在分叉点把未推送的旧提交另存为 `<会话>-fork<seq>`。执行器在写用户消息之前就追平 |
+| 副本确认 | 外部副作用执行前，等至少一个在线热备确认意图记录（最多 10 秒）；确认不到写 `replica_not_acked` 完成记录，不执行 |
+| 截止时间 | coordinator HTTP 客户端原来没有超时，现在每个请求 10 秒；复制请求每个 15 秒 |
+
+**验证**
+- 新门槛 `m3_two_real_nodes_relay_after_kill_9_and_old_driver_returns`：模拟 coordinator（带 alarm）加两个真实 `jita` 节点，各有独立的配置和身份。
+  - mac 跑到第 4 步时，`kill -9` 掉它的 agent-run 和 daemon。pc 在 24.3 秒后接管，续跑完 10 步。
+  - 每步恰好一个完成记录，没有重做。pc 的副本在接管点之前与 mac 逐字节一致。
+  - mac 回来后开始新回合：先从 pc 追平，epoch 变为 2，再跑 2 步；最后两边日志逐字节一致。
+- 单元测试：真实 iroh 下逐 seq 一致，确认进度正确，未入池节点被拒；旧 driver 回来时在分叉点拆分叉会话；Fetch 追平；浏览器状态文件随批次到达。
+- 真实 Cloudflare 冒烟 30/30，新增 6 项：
+  - 非持有人释放被拒；
+  - 释放后过期 35 秒不被替补；
+  - 另一节点接手时 epoch 加 1；
+  - 接手后旧 epoch 续约被拒；
+  - 测试 Worker 已销毁，账号里没有残留。
+- `cargo test --workspace`：54 个测试程序、282 项测试，0 失败；M2、M3 门槛全过；worker 能编译成 WASM；无头构建通过。
+
+**还没验证或没做的**
+- **没有在两台真实机器之间跑过**，只在本机上用两个进程直连。经 n0 打洞和中继的路径没测；两个真实 `jita` 节点连真实 Cloudflare 接力也没跑，真实 Cloudflare 只验证了租约接口这一层。
+- **"接管后网站不用重新登录"** 只有"状态文件随批次到达"的单元测试，没有用容器里的 Chromium 端到端走过。
+- **`replica_not_acked`**（热备在线但不确认）这条路径没有专门的测试。
+- **GUI**：接管、分叉会话、"当前没有副本"都还没在界面上显示，也没在 kwin 里验收。
+- **主动交接**（合盖前把租约直接交给指定节点）仍然没做。
+- **已知性能和体验问题：**
+  - 每推一条记录都重读整个日志，长会话会越来越慢；
+  - 执行器追平时持有状态锁，最多会挡住其他操作几秒；
+  - 热备往已有工作区还原快照时，会清掉检查点里没有的文件（例如被忽略的 `target/`）。
 
 ## 怎么复现
 
 ```bash
 cargo test --workspace --no-fail-fast        # podman 用例需要在沙箱外运行
+cargo test -p jita --test m3_relay -- --nocapture   # 两节点接力（本机直连，不需要 Cloudflare）
 ./scripts/verify-milestones.sh all
 cargo run -p jita -- mcp serve               # 外部 agent 经 stdio MCP 驱动本机节点
 JITA_CF_API_TOKEN=… python3 -I scripts/cf-real-smoke.py target/debug/jita crates/worker/build <账号 ID>

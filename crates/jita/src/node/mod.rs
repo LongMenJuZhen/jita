@@ -3,6 +3,7 @@
 
 pub mod daemon;
 pub mod mcp;
+pub mod multi;
 pub mod ops;
 pub mod scan;
 

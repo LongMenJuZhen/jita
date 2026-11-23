@@ -153,6 +153,27 @@ def main() -> int:
         code, v = http("POST", base + rp, {"node": "node-b", "epoch": new_epoch}, sb("POST", rp))
         check("新 driver B 续约", isinstance(v, dict) and v.get("ok") is True, str(v)[:100])
 
+        # 回合结束释放租约：空闲会话不被 alarm 来回替补；另一节点开始回合时直接接手
+        rl = f"/s/{sid}/release"
+        code, v = http("POST", base + rl, {"node": "node-a", "epoch": new_epoch}, sa("POST", rl))
+        check("非持有人释放被拒", isinstance(v, dict) and v.get("ok") is False, str(v)[:100])
+        code, v = http("POST", base + rl, {"node": "node-b", "epoch": new_epoch}, sb("POST", rl))
+        check("B 回合结束释放租约", code == 200 and isinstance(v, dict) and v.get("ok") is True, str(v)[:100])
+        time.sleep(35)  # 超过 TTL + 宽限：运行中的会话此时早该被替补
+        code, v = http("GET", base + st, auth=sa("GET", st))
+        check(
+            "空闲会话过期后不被替补",
+            isinstance(v, dict) and v.get("holder") == "node-b" and v.get("epoch") == new_epoch and v.get("active") is False,
+            str(v)[:140],
+        )
+        code, v = http("POST", base + rp, {"node": "node-a", "epoch": new_epoch}, sa("POST", rp))
+        claimed = v.get("epoch") if isinstance(v, dict) else None
+        check("A 开始新回合接手空闲会话，epoch +1", isinstance(v, dict) and v.get("ok") is True and claimed == new_epoch + 1, str(v)[:100])
+        code, v = http("POST", base + rp, {"node": "node-b", "epoch": new_epoch}, sb("POST", rp))
+        check("接手后 B 旧 epoch 续约被拒", isinstance(v, dict) and v.get("ok") is False, str(v)[:100])
+        code, v = http("POST", base + rl, {"node": "node-a", "epoch": claimed}, sa("POST", rl))
+        check("A 释放", isinstance(v, dict) and v.get("ok") is True, str(v)[:100])
+
         # 吊销 B 之后 B 的签名请求被拒
         code, v = http("POST", base + "/pool/revoke", {"node": "node-b"}, sa("POST", "/pool/revoke"))
         check("A 签名吊销 B", code == 200 and isinstance(v, dict) and v.get("ok") is True, str(v)[:80])

@@ -29,6 +29,8 @@ pub struct SimOptions {
     pub fail_after: Option<usize>,
     /// 服务端时钟相对真实时钟的偏移（模拟设备时钟不准）
     pub clock_skew_ms: i64,
+    /// 模拟 DO alarm（自动替补）；关闭时只能经 `/handover` 手动触发
+    pub alarm: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,6 +87,38 @@ pub fn run(options: &SimOptions) -> Result<()> {
     );
     use std::io::Write as _;
     std::io::stdout().flush()?;
+
+    if options.alarm {
+        // 与 SessionDo::alarm 相同：过期且运行中的租约原子地交给副本最新的热备；
+        // 空闲会话和没有热备时什么都不做。
+        let shared = state.clone();
+        let opts = options.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let at = now_ms(&opts);
+                let mut guard = shared.lock().unwrap();
+                let mut changed = false;
+                for lease in guard.leases.values_mut() {
+                    let mut arb = LeaseArbiter::from_state(lease.clone());
+                    if let Ok(h) = arb.handover(at) {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "failover": true, "session": h.session_id, "from": h.from,
+                                "to": h.to, "new_epoch": h.new_epoch, "from_seq": h.from_seq,
+                            })
+                        );
+                        *lease = arb.state().clone();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    guard.persist(opts.state.as_deref());
+                }
+            }
+        });
+    }
 
     for mut request in server.incoming_requests() {
         let (code, body) = handle(&mut request, &state, options);
@@ -271,6 +305,15 @@ fn handle(req: &mut Request, shared: &Arc<Mutex<SimState>>, options: &SimOptions
                     arb.report_replica(&b.node, b.seq);
                     serde_json::json!({"ok": true, "epoch": arb.epoch()})
                 }
+                SessionAction::Release => {
+                    let b: RenewRequest = serde_json::from_str(&body).unwrap_or_default();
+                    match arb.release(&b.node, b.epoch) {
+                        Ok(()) => serde_json::json!({"ok": true, "epoch": arb.epoch()}),
+                        Err(e) => serde_json::json!({
+                            "ok": false, "epoch": arb.epoch(), "error": e.to_string()
+                        }),
+                    }
+                }
                 SessionAction::Handover => match arb.handover(at) {
                     Ok(h) => serde_json::json!({
                         "ok": true, "from": h.from, "to": h.to,
@@ -283,6 +326,7 @@ fn handle(req: &mut Request, shared: &Arc<Mutex<SimState>>, options: &SimOptions
                     holder: arb.holder().to_owned(),
                     epoch: arb.epoch(),
                     replica_seq: arb.state().replica_seq.clone(),
+                    active: arb.active(),
                 })
                 .unwrap(),
             };

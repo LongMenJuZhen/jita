@@ -21,6 +21,8 @@ pub enum SessionAction {
     Report,
     Handover,
     Status,
+    /// driver 回合正常结束，释放租约（会话变为空闲，不做自动替补）
+    Release,
 }
 
 impl SessionAction {
@@ -30,6 +32,7 @@ impl SessionAction {
             Self::Report => "report",
             Self::Handover => "handover",
             Self::Status => "status",
+            Self::Release => "release",
         }
     }
 
@@ -39,6 +42,7 @@ impl SessionAction {
             "report" => Some(Self::Report),
             "handover" => Some(Self::Handover),
             "status" => Some(Self::Status),
+            "release" => Some(Self::Release),
             _ => None,
         }
     }
@@ -182,6 +186,13 @@ pub struct StatusReply {
     pub holder: String,
     pub epoch: Epoch,
     pub replica_seq: BTreeMap<String, Seq>,
+    /// 会话是否正在运行；旧 coordinator 不返回该字段时按运行中处理
+    #[serde(default = "status_active_default")]
+    pub active: bool,
+}
+
+fn status_active_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

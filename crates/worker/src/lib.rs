@@ -158,6 +158,7 @@ impl DurableObject for SessionDo {
         let out = match action {
             SessionAction::Renew => {
                 let body: RenewRequest = req.json().await?;
+                let before = (arb.holder().to_owned(), arb.epoch());
                 let reply = match arb.claim(&body.node, body.epoch, at) {
                     Ok(()) => RenewReply {
                         ok: true,
@@ -170,8 +171,23 @@ impl DurableObject for SessionDo {
                         error: Some(e.to_string()),
                     },
                 };
+                // 空闲会话被另一台节点接手也是一次交接，留痕
+                if reply.ok && before.0 != arb.holder() && before.0 != "bootstrap" {
+                    self.record_handover(arb.epoch(), &before.0, arb.holder(), at)?;
+                }
                 self.save(&arb, at).await?;
                 serde_json::to_value(reply).unwrap_or(json!({"ok": false}))
+            }
+            SessionAction::Release => {
+                let body: RenewRequest = req.json().await?;
+                match arb.release(&body.node, body.epoch) {
+                    Ok(()) => {
+                        // 空闲会话不需要 alarm：只存状态，不重设
+                        self.state.storage().put("lease", arb.state()).await?;
+                        json!({"ok": true, "epoch": arb.epoch()})
+                    }
+                    Err(e) => json!({"ok": false, "epoch": arb.epoch(), "error": e.to_string()}),
+                }
             }
             SessionAction::Report => {
                 let body: ReportRequest = req.json().await?;
@@ -199,6 +215,7 @@ impl DurableObject for SessionDo {
                     holder: arb.holder().to_owned(),
                     epoch: arb.epoch(),
                     replica_seq: arb.state().replica_seq.clone(),
+                    active: arb.active(),
                 };
                 serde_json::to_value(reply).unwrap_or(json!({"ok": false}))
             }

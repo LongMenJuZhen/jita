@@ -39,6 +39,15 @@ pub struct LeaseState {
     /// 各节点上报的副本 seq；接管人选从这里挑「副本最新者」
     pub replica_seq: BTreeMap<String, Seq>,
     pub last_renewal_ms: u64,
+    /// 会话是否正在运行。driver 回合结束时主动释放（`release`）置为 false：
+    /// 空闲会话不做自动替补（否则 alarm 会让租约在节点间来回跳），
+    /// 任何节点下次开始回合时直接接手（`claim`）。旧状态没有该字段时按运行中处理。
+    #[serde(default = "lease_active_default")]
+    pub active: bool,
+}
+
+fn lease_active_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +83,7 @@ impl LeaseArbiter {
                 epoch,
                 replica_seq,
                 last_renewal_ms: now_ms,
+                active: true,
             },
             grace_ms: DO_RESTART_GRACE_MS,
         }
@@ -100,8 +110,24 @@ impl LeaseArbiter {
 
     /// 首个 driver 接管未初始化的 DO（holder 还是 `bootstrap`）。
     /// 之后的续约走 `renew`；避免「没有任何节点能成为 holder」的死锁。
+    ///
+    /// 会话空闲（driver 已 `release`）时，任何已入池节点都可以接手：同一节点
+    /// 沿用 epoch，换节点则 epoch 加 1（与替补相同的「唯一原子步骤」）。
+    /// 返回值是否换了持有人，供 coordinator 记录交接事件。
     pub fn claim(&mut self, node: &str, epoch: Epoch, now_ms: u64) -> Result<()> {
         if self.state.holder_node != BOOTSTRAP_HOLDER {
+            if !self.state.active {
+                if node != self.state.holder_node {
+                    self.state.epoch += 1;
+                    self.state.holder_node = node.to_owned();
+                    self.state.replica_seq.entry(node.to_owned()).or_insert(0);
+                } else if epoch > self.state.epoch {
+                    bail!("续约被拒：epoch {epoch} 大于当前 {}", self.state.epoch);
+                }
+                self.state.active = true;
+                self.state.last_renewal_ms = now_ms;
+                return Ok(());
+            }
             return self.renew(node, epoch, now_ms);
         }
         if epoch > self.state.epoch {
@@ -115,7 +141,26 @@ impl LeaseArbiter {
         // （真实 Cloudflare 冒烟发现）。
         self.state.replica_seq.remove(BOOTSTRAP_HOLDER);
         self.state.replica_seq.insert(node.to_owned(), 0);
+        self.state.active = true;
         Ok(())
+    }
+
+    /// driver 回合正常结束：保留持有人与 epoch，标记空闲。之后不做自动替补，
+    /// 下一个开始回合的节点用 `claim` 接手。只有当前持有人、当前 epoch 能释放。
+    pub fn release(&mut self, node: &str, epoch: Epoch) -> Result<()> {
+        if epoch != self.state.epoch || node != self.state.holder_node {
+            bail!(
+                "释放被拒：{node}@{epoch} 不是当前持有人（{}@{}）",
+                self.state.holder_node,
+                self.state.epoch
+            );
+        }
+        self.state.active = false;
+        Ok(())
+    }
+
+    pub fn active(&self) -> bool {
+        self.state.active
     }
 
     pub fn renew(&mut self, node: &str, epoch: Epoch, now_ms: u64) -> Result<()> {
@@ -143,6 +188,9 @@ impl LeaseArbiter {
 
     /// **唯一的原子步骤**：epoch 加 1、换持有人、记录交接事件。
     pub fn handover(&mut self, now_ms: u64) -> Result<Handover> {
+        if !self.state.active {
+            bail!("会话空闲（driver 已释放租约），不做替补");
+        }
         if !self.expired(now_ms) {
             bail!("租约未过期，不能替补");
         }
@@ -503,6 +551,37 @@ mod tests {
         let h = a.handover(t).unwrap();
         assert_eq!(h.to, "nas");
         assert_eq!(h.new_epoch, 1);
+    }
+
+    #[test]
+    fn released_lease_is_not_failed_over_and_any_node_can_claim_it() {
+        let mut a = arbiter();
+        let t = LEASE_TTL_MS + DO_RESTART_GRACE_MS;
+        // 非持有人、旧 epoch 都不能释放
+        assert!(a.release("pc", 3).is_err());
+        assert!(a.release("mac-vm", 2).is_err());
+        a.release("mac-vm", 3).unwrap();
+        assert!(!a.active());
+        // 空闲会话过期也不替补，避免 alarm 让租约在节点间来回跳
+        assert!(a.handover(t * 10).is_err());
+        assert_eq!((a.holder(), a.epoch()), ("mac-vm", 3));
+        // 另一台机器开始新回合：直接接手，epoch 加 1
+        a.claim("pc", 3, t * 10).unwrap();
+        assert_eq!((a.holder(), a.epoch()), ("pc", 4));
+        assert!(a.active());
+        // 接手后旧持有人续约被拒
+        assert!(a.renew("mac-vm", 3, t * 10).is_err());
+        // 运行中的会话不能被别人 claim
+        assert!(a.claim("mac-vm", 4, t * 10).is_err());
+    }
+
+    #[test]
+    fn same_node_reclaims_released_lease_without_epoch_bump() {
+        let mut a = arbiter();
+        a.release("mac-vm", 3).unwrap();
+        a.claim("mac-vm", 3, 5).unwrap();
+        assert_eq!((a.holder(), a.epoch()), ("mac-vm", 3));
+        assert!(a.active());
     }
 
     #[test]

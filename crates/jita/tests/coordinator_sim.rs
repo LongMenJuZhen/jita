@@ -308,6 +308,8 @@ fn run_agent(
             &step_delay_ms.to_string(),
         ])
         .env("JITA_COORDINATOR_CONFIG", config_path)
+        // 名册里的 nas 没有 daemon：只用直连地址，不去查 n0 的地址服务
+        .env("JITA_IROH_LOCAL", "1")
         .env_remove("JITA_COORDINATOR_URL")
         .env_remove("JITA_PERMISSION_UNATTENDED")
         .env("JITA_SCRIPTED_TOOL", "external_push")

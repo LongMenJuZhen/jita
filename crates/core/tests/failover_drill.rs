@@ -128,6 +128,8 @@ async fn m3_driver_outage_is_taken_over_within_30_seconds() -> Result<()> {
         frames: stale_frame,
         workspace_tree: None,
         snapshot_tar: None,
+        browser_blob: None,
+        run: None,
     };
     std::fs::write(batch_path(&sync_dir, next_seq), serde_json::to_vec(&stale)?)?;
     standby.current_epoch = 4; // 新 driver 告知热备新 epoch

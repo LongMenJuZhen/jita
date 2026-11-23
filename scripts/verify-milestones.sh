@@ -28,7 +28,7 @@ declare -A DESC=(
   [M0]="随机 kill -9 100 次不重复执行/不丢已提交记录；本地小模型(Ollama qwen3.5)跑通一个简单任务；凭据配置闭环（UI 保存 → 无环境变量真实调用）"
   [M1]="随机 kill 100 次会话/工作区/浏览器登录状态一致；不配置 Cloudflare + 断网（netns）仍可用（内置本地仲裁、epoch）"
   [M2]="热备在每个 seq 上与 driver 逐字节一致、断线重连追平、iroh QUIC 传输；端侧模型回归测试（MVP 后能力）"
-  [M3]="断网 30 秒内 pc 接管、epoch+1、最多重做一次、旧 epoch 批次拒收、外部副作用不重复"
+  [M3]="断网 30 秒内 pc 接管、epoch+1、最多重做一次、旧 epoch 批次拒收、外部副作用不重复；两个真实 jita 节点经 iroh 接力（kill -9 后续跑、旧 driver 回来先追平再接手）"
   [M4]="未批准节点拿不到密钥、吊销后旧 DEK 失效、env.toml/digest/只读根/真实包安装"
   [M5]="原生 iced 窗口渲染（含「凭据」配置页）、客户端 iroh 直连指令去重、jita daemon 直连验收"
 )

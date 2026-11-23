@@ -555,6 +555,10 @@ impl OpExecutor {
                 _ => return invalid("该会话已有回合在跑；执行器不排队，请等回合结束后再发送"),
             }
         }
+        // 多机：写用户消息之前先追平，否则新消息会落在过期副本上、被拆进分叉会话
+        if let Err(e) = super::multi::catch_up_before_turn_blocking(&self.dir, session_id, &workspace) {
+            eprintln!("jita: 追平 {session_id} 失败，在本地副本上继续: {e}");
+        }
         let payload = json!({
             "client_instruction": "send_message",
             "request_id": request_id,
@@ -1115,6 +1119,32 @@ impl OpExecutor {
         let path = log_path(&self.dir, session_id);
         let rp = session_log::replay(&path).ok()?;
         session_meta(&rp.records).agent
+    }
+
+    /// 热备被授予租约后续跑会话（文档 02 自动替补第 4 步）：不写用户消息，
+    /// 直接用 driver 传来的参数从副本日志恢复 agent 循环。登记进 `running`，
+    /// 之后 StopTurn / 查询都与本机发起的回合一致。
+    pub fn resume_session(&self, session_id: &str, spec: &super::multi::RunSpec) -> anyhow::Result<()> {
+        let workspace = self.workspace_for(session_id);
+        std::fs::create_dir_all(&workspace)?;
+        let mut state = lock(&self.state);
+        if let Some(child) = state.running.get_mut(session_id) {
+            if matches!(child.try_wait(), Ok(None)) {
+                anyhow::bail!("会话 {session_id} 已有回合在跑");
+            }
+        }
+        let child = spec.command(session_id, &self.dir, &workspace)?.spawn()?;
+        state.running.insert(session_id.to_owned(), child);
+        Ok(())
+    }
+
+    /// 会话在本执行器里是否还有回合在跑（子进程未退出）。
+    pub fn turn_running(&self, session_id: &str) -> bool {
+        let mut state = lock(&self.state);
+        match state.running.get_mut(session_id) {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
+        }
     }
 
     fn workspace_for(&self, session_id: &str) -> PathBuf {

@@ -218,3 +218,4 @@ latency 字段）、已连接页的「升级 worker」按钮；这些留到后�
 12. **worker 包嵌入**：发布流程（CI 产出 WASM 并 `include_bytes!`）尚未接；开发环境 `jita cloud deploy` 用 `--bundle <目录>` 指向 worker-build 产物，没有时明确打印跳过原因，不假装部署成功。
 13. **真实账号**：用户未提供 Cloudflare 账号/Token，部署用本地模拟 Cloudflare API 端到端验证请求格式（端点、Authorization、multipart metadata、secret、子域）；真实冒烟仅在 `JITA_CF_TEST_TOKEN` 时运行。
 14. **GUI 配置表单**（2026-11-21）：多机页从「只有 Token + 地址」补齐为完整配置——Token（遮蔽/显示/用完即清）、Account ID、Worker 名、Worker 包目录（开发版必需）、API 地址；权限最小清单 + Token 创建页入口；部署/销毁完整参数透传（Token 只走环境变量，不进命令行/日志）；销毁二次确认；部署错误原文展示。真窗口验收见 `docs/story-shots/37`–`39` 与 `docs/desktop-story-report.md`。
+15. **空闲会话被 alarm 来回替补**（接多机接力时发现）：driver 只在会话运行时续约，回合结束后租约照样过期，alarm 会把它交给热备，再过 25 秒又交回去，DO 一直被唤醒。新增 `POST /s/{id}/release`：driver 回合正常结束时释放租约，会话变为空闲，`handover` 拒绝替补空闲会话，空闲时不再排 alarm。之后任何已入池节点开始回合时，`renew` 直接接手：同一节点沿用 epoch，换节点 epoch 加 1，并记一条交接事件。`GET /s/{id}` 多返回 `active`。`jita dev coordinator-sim --alarm` 在本地模拟 DO alarm，到期后自动替补，供两节点接力门槛 `m3_two_real_nodes_relay_*` 使用。

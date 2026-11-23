@@ -35,6 +35,39 @@ pub struct Batch {
     pub workspace_tree: Option<String>,
     /// `git archive <tree>` 的输出，用于把热备工作区还原到该检查点
     pub snapshot_tar: Option<Vec<u8>>,
+    /// 该批次引用的浏览器检查点 B 的加密状态文件（`browser-state/<B>.age`）。
+    /// 与快照同理先于批次落盘，热备接管后不用重新登录（文档 03）。
+    #[serde(default)]
+    pub browser_blob: Option<BrowserBlob>,
+    /// driver 续跑这个会话所用的参数（steps、是否进容器等），热备接管时照此
+    /// 启动 agent 循环。core 不解释其内容。
+    #[serde(default)]
+    pub run: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BrowserBlob {
+    pub hash: String,
+    pub encrypted: Vec<u8>,
+}
+
+/// 浏览器检查点文件在会话目录里的位置（与 `BrowserManager` 一致）。
+pub fn browser_blob_path(dir: &Path, hash: &str) -> PathBuf {
+    dir.join("browser-state").join(format!("{hash}.age"))
+}
+
+/// 热备应用一个批次的结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// 已追加，`next` 是下一个期望的 seq
+    Appended { next: Seq },
+    /// 已有且逐字节相同（重连后 driver 重发），`next` 不变
+    Duplicate { next: Seq },
+    /// 缺口：driver 应从 `next` 重发
+    Gap { next: Seq },
+    /// 本地在该 seq 已有不同内容、且对方 epoch 更新：本地多出的部分已另存为
+    /// 分叉会话，日志截到公共前缀后追加了新批次（文档 02「旧 driver 回来了」）
+    Forked { fork_session: String, next: Seq },
 }
 
 pub fn batch_path(sync_dir: &Path, seq: Seq) -> PathBuf {
@@ -98,6 +131,15 @@ pub fn build_batch(
         }
         None => (None, None),
     };
+    let browser_blob = match (&record.browser, log_path.parent()) {
+        (Some(hash), Some(dir)) => {
+            let path = browser_blob_path(dir, hash);
+            let encrypted = std::fs::read(&path)
+                .with_context(|| format!("读取浏览器检查点 {}", path.display()))?;
+            Some(BrowserBlob { hash: hash.clone(), encrypted })
+        }
+        _ => None,
+    };
 
     Ok(Batch {
         session_id: session_id.to_owned(),
@@ -107,6 +149,8 @@ pub fn build_batch(
         frames: frame,
         workspace_tree,
         snapshot_tar,
+        browser_blob,
+        run: None,
     })
 }
 
@@ -227,33 +271,96 @@ impl StandbyReplicator {
             if batch.first_seq != next || batch.last_seq != next {
                 bail!("批次 seq 不连续: 期望 {next}，收到 {}..{}", batch.first_seq, batch.last_seq);
             }
-            // 第一道保险：热备拒收旧 epoch 的批次（旧 driver 没死透时）
-            if batch.epoch < self.current_epoch {
-                bail!(
-                    "拒收旧 epoch 批次：{} < 当前 {}（session {}）",
-                    batch.epoch,
-                    self.current_epoch,
-                    batch.session_id
-                );
-            }
-            if batch.epoch > self.current_epoch {
-                self.current_epoch = batch.epoch; // 新 driver 接管
-            }
-
-            // 1) 先还原快照（快照对象永远比引用它的会话提交先到达）
-            if let Some(tar) = &batch.snapshot_tar {
-                self.apply_snapshot(tar, batch.workspace_tree.as_deref())?;
-            }
-            // 2) 再追加引用它的批次
-            self.append_frames(&batch.frames)?;
-            // 3) 校验链完整、seq 对齐
-            let rp = session_log::replay(&self.log_path)?;
-            if rp.next_seq != next + 1 {
-                bail!("应用批次 {next} 后 seq 不对齐: {}", rp.next_seq);
-            }
-            self.last_applied = Some(next);
+            self.apply(&batch)?;
         }
         Ok(self.last_seq())
+    }
+
+    /// 应用一个批次（iroh 直推与本地目录传输共用）。顺序严格是：
+    /// 校验 epoch → 还原快照 / 浏览器状态 → 追加日志帧 → 校验链与 seq。
+    pub fn apply(&mut self, batch: &Batch) -> Result<Applied> {
+        if batch.first_seq != batch.last_seq {
+            bail!("只支持单条记录的批次：{}..{}", batch.first_seq, batch.last_seq);
+        }
+        let next = self.last_seq();
+        let seq = batch.first_seq;
+        if seq > next {
+            return Ok(Applied::Gap { next });
+        }
+        // 已有且逐字节相同：与 epoch 无关，直接确认（追平时从头比对会经过旧 epoch 的公共历史）
+        let existing = if seq < next {
+            let bytes = std::fs::read(&self.log_path)?;
+            let ranges = frame_ranges(&bytes)?;
+            let (a, b) = ranges[seq as usize];
+            if bytes[a..b] == batch.frames[..] {
+                return Ok(Applied::Duplicate { next });
+            }
+            Some((bytes, a, b))
+        } else {
+            None
+        };
+        // 第一道保险：热备拒收旧 epoch 的批次（旧 driver 没死透时）
+        if batch.epoch < self.current_epoch {
+            bail!(
+                "拒收旧 epoch 批次：{} < 当前 {}（session {}）",
+                batch.epoch,
+                self.current_epoch,
+                batch.session_id
+            );
+        }
+        let mut fork_session = None;
+        if let Some((bytes, a, b)) = existing {
+            let local: Record = decode_frame(&bytes[a..b])?;
+            if local.epoch >= batch.epoch {
+                bail!(
+                    "seq {seq} 上内容不同但 epoch 未变（本地 {}，对方 {}），拒绝覆盖",
+                    local.epoch,
+                    batch.epoch
+                );
+            }
+            // 同一 seq 内容不同：本节点是回来的旧 driver，持有对方没有的提交。
+            // 新 epoch 的历史为准；本地多出的部分完整另存为分叉会话，不丢弃。
+            let fork = format!("{}-fork{seq}", self.session_id);
+            let fork_path = crate::log_path(
+                self.log_path.parent().unwrap_or_else(|| Path::new(".")),
+                &fork,
+            );
+            std::fs::copy(&self.log_path, &fork_path).context("另存分叉会话")?;
+            let f = std::fs::OpenOptions::new().write(true).open(&self.log_path)?;
+            f.set_len(a as u64)?;
+            f.sync_all()?;
+            self.last_applied = seq.checked_sub(1);
+            fork_session = Some(fork);
+        }
+        if batch.epoch > self.current_epoch {
+            self.current_epoch = batch.epoch; // 新 driver 接管
+        }
+
+        // 1) 先还原快照（快照对象永远比引用它的会话提交先到达）
+        if let Some(tar) = &batch.snapshot_tar {
+            self.apply_snapshot(tar, batch.workspace_tree.as_deref())?;
+        }
+        if let Some(blob) = &batch.browser_blob {
+            let dir = self.log_path.parent().unwrap_or_else(|| Path::new("."));
+            let path = browser_blob_path(dir, &blob.hash);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, &blob.encrypted)?;
+        }
+        // 2) 再追加引用它的批次
+        self.append_frames(&batch.frames)?;
+        // 3) 校验链完整、seq 对齐
+        let rp = session_log::replay(&self.log_path)?;
+        if rp.next_seq != seq + 1 {
+            bail!("应用批次 {seq} 后 seq 不对齐: {}", rp.next_seq);
+        }
+        self.last_applied = Some(seq);
+        let next = seq + 1;
+        Ok(match fork_session {
+            Some(fork_session) => Applied::Forked { fork_session, next },
+            None => Applied::Appended { next },
+        })
     }
 
     fn apply_snapshot(&self, tar: &[u8], expected_tree: Option<&str>) -> Result<()> {
@@ -403,6 +510,33 @@ mod tests {
         println!("M2 逐 seq 一致 + 断线重连追平通过，最后检查点 {last_tree}");
     }
 
+    /// 浏览器检查点 B 的加密状态文件随批次到达热备，接管后不用重新登录（文档 03）。
+    #[test]
+    fn m3_browser_state_blob_travels_with_its_batch() {
+        let root = tmp("browser");
+        let (ddir, sdir, dws, sws) =
+            (root.join("d"), root.join("s"), root.join("dws"), root.join("sws"));
+        std::fs::create_dir_all(&dws).unwrap();
+        let driver_log = crate::log_path(&ddir, "s1");
+        let (mut log, _) = SessionLog::open(&driver_log, "s1", 0).unwrap();
+        let blob = browser_blob_path(&ddir, "b123");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, b"age-encrypted-cookies").unwrap();
+        log.append(RecordKind::Checkpoint, json!({}), |r| r.browser = Some("b123".into()))
+            .unwrap();
+        let batch = build_batch(&driver_log, 0, "s1", &dws).unwrap();
+        assert_eq!(batch.browser_blob.as_ref().map(|b| b.hash.as_str()), Some("b123"));
+        let mut stb = StandbyReplicator::new(&sdir, "s1", &sdir, &sws).unwrap();
+        assert_eq!(stb.apply(&batch).unwrap(), Applied::Appended { next: 1 });
+        assert_eq!(
+            std::fs::read(browser_blob_path(&sdir, "b123")).unwrap(),
+            b"age-encrypted-cookies"
+        );
+        // 重发同一批次：确认为重复，不改动副本
+        assert_eq!(stb.apply(&batch).unwrap(), Applied::Duplicate { next: 1 });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn m2_standby_rejects_stale_epoch_batches_after_handover() {
         let root = tmp("epoch");
@@ -454,6 +588,8 @@ mod tests {
             frames: stale_frame,
             workspace_tree: None,
             snapshot_tar: None,
+            browser_blob: None,
+            run: None,
         };
         std::fs::write(batch_path(&sync_dir, next), serde_json::to_vec(&stale).unwrap()).unwrap();
 

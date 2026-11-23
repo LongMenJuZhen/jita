@@ -132,6 +132,8 @@ pub struct HarnessRuntime {
     pub agent: Arc<AgentRuntime>,
     /// 文档 02/13：外部副作用闸门读取的租约（单机本地 / coordinator 降级）。
     pub external_lease: LeaseGuard,
+    /// 多机时的热备确认进度；外部副作用执行前要求至少一个热备确认了意图记录
+    pub replica: Option<Arc<jita_core::repl_live::ReplicaAck>>,
     /// 本回合指标（模型调用由 ProviderInference 写，工具由下面 call 写）。
     pub metrics: Arc<TurnMetrics>,
 }
@@ -626,6 +628,21 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
             .map_err(|e| ErrorData::internal_error(format!("intent: {e}"), None))?;
         }
 
+        // 文档 02「副本确认」：外部副作用执行前，至少一个在线热备已确认收到这条
+        // 意图。这样替补后它既不会丢，也不会被当成没做过而重做。确认不到时写成
+        // 结构化完成记录（不执行），恢复时不会重做；没有热备在线时照常执行。
+        let replica_blocked = if matches!(tool_name, "external_push" | "send_message") {
+            match &self.runtime.replica {
+                Some(ack) => {
+                    let seq = self.runtime.log.lock().unwrap().next_seq().saturating_sub(1);
+                    !ack.wait_acked(seq, Duration::from_secs(10)).await
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
+
         // 文档 00「可靠」：每个工具调用都有截止时间。同步工具放到阻塞线程池，
         // 超时/取消后不再等它返回；超时结果写成结构化完成记录，状态机继续。
         // 工具可以用 `timeout_ms` 声明自己的截止时间（shell 的 `timeout` 秒也认），
@@ -650,7 +667,14 @@ impl ToolProvider<HarnessSession> for HarnessToolProvider {
         let home_exec = home.clone();
         let idempotency_key_exec = idempotency_key.clone();
         let command_exec = command.clone();
-        let out = if emit.cancel_token().is_cancelled() {
+        let out = if replica_blocked {
+            structured_tool_error(
+                "replica_not_acked",
+                tool_name,
+                started.elapsed().as_millis() as u64,
+                format!("没有热备确认意图记录，{tool_name} 未执行；可稍后重试"),
+            )
+        } else if emit.cancel_token().is_cancelled() {
             structured_tool_error(
                 "cancelled",
                 tool_name,
@@ -946,6 +970,7 @@ pub async fn run_gdk_with_cancel_and_lease(
     let driver_lease = delivered_lease
         .unwrap_or_else(|| DriverLease::local(&cfg.session_id, log_epoch));
     let external_lease = LeaseGuard::from_driver(&driver_lease, false);
+    let replica = driver_lease.replica();
     let turn_metrics = Arc::new(TurnMetrics::default());
     let runtime = Arc::new(HarnessRuntime {
         log: Mutex::new(log),
@@ -957,6 +982,7 @@ pub async fn run_gdk_with_cancel_and_lease(
         browser,
         agent: agent_runtime.clone(),
         external_lease,
+        replica,
         metrics: turn_metrics.clone(),
     });
 
@@ -1150,6 +1176,7 @@ mod tests {
             browser: None,
             agent: Arc::new(AgentRuntime::new(&workspace, Some("build"))),
             external_lease: LeaseGuard::from_shared(lease.clone(), false),
+            replica: None,
             metrics: Arc::new(TurnMetrics::default()),
         });
         let provider = HarnessToolProvider { runtime: runtime.clone() };

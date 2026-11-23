@@ -7,7 +7,9 @@
 
 use anyhow::Result;
 use jita_arbiter::{DRIVER_ISOLATION_MS, HEARTBEAT_MS, LEASE_TTL_MS};
-use jita_protocol::coordinator::{HealthReply, PoolNodesReply, RenewReply, RenewRequest, ReportRequest};
+use jita_protocol::coordinator::{
+    HealthReply, PoolNodesReply, RenewReply, RenewRequest, ReportRequest, StatusReply,
+};
 use jita_protocol::Epoch;
 use std::sync::{
     Arc, Mutex,
@@ -23,6 +25,14 @@ pub trait CoordinatorClient: Send + Sync {
     fn renew(&self, session_id: &str, req: &RenewRequest) -> Result<RenewReply>;
     fn report(&self, session_id: &str, req: &ReportRequest) -> Result<()>;
     fn pool_nodes(&self) -> Result<PoolNodesReply>;
+    /// driver 回合正常结束时释放租约（会话变空闲，不做自动替补）。
+    fn release(&self, _session_id: &str, _req: &RenewRequest) -> Result<()> {
+        anyhow::bail!("该 coordinator 客户端不支持释放租约")
+    }
+    /// 读会话的持有人 / epoch / 副本 seq（热备判断自己是否已被授予租约）。
+    fn status(&self, _session_id: &str) -> Result<StatusReply> {
+        anyhow::bail!("该 coordinator 客户端不支持查询会话状态")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +119,8 @@ pub fn classify(
 }
 
 pub struct DriverLease {
+    /// 热备确认进度（多机时由复制推送任务更新）；外部副作用执行前等它确认意图
+    replica: Option<Arc<crate::repl_live::ReplicaAck>>,
     status: Arc<Mutex<LeaseStatus>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -147,6 +159,7 @@ impl DriverLease {
     /// 未配置 coordinator：完全本地，不创建客户端、不发任何请求。
     pub fn local(session_id: &str, epoch: Epoch) -> Self {
         Self {
+            replica: None,
             status: Arc::new(Mutex::new(LeaseStatus::local(epoch))),
             stop: Arc::new(AtomicBool::new(false)),
             handle: None,
@@ -234,6 +247,7 @@ impl DriverLease {
             }
         });
         Self {
+            replica: None,
             status,
             stop,
             handle: Some(handle),
@@ -255,6 +269,15 @@ impl DriverLease {
     /// 会话日志写入 / 外部副作用闸门只读这个本地状态，不联网。
     pub fn external_allowed(&self) -> bool {
         self.status().external_allowed
+    }
+
+    pub fn with_replica(mut self, ack: Arc<crate::repl_live::ReplicaAck>) -> Self {
+        self.replica = Some(ack);
+        self
+    }
+
+    pub fn replica(&self) -> Option<Arc<crate::repl_live::ReplicaAck>> {
+        self.replica.clone()
     }
 
     pub fn client(&self) -> Option<&Arc<dyn CoordinatorClient>> {

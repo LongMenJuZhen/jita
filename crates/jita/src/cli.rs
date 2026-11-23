@@ -368,5 +368,8 @@ pub enum DevCommand {
         /// 服务端时钟相对真实时钟的偏移（毫秒，模拟设备时钟不准）
         #[arg(long, default_value_t = 0)]
         clock_skew_ms: i64,
+        /// 模拟 DO alarm：租约过期且会话运行中时自动替补给副本最新的热备
+        #[arg(long)]
+        alarm: bool,
     },
 }

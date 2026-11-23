@@ -24,6 +24,7 @@ pub mod env;
 pub mod iroh_repl;
 pub mod recovery;
 pub mod replication;
+pub mod repl_live;
 pub mod session_log;
 pub mod side_effect;
 pub mod tools;

@@ -13,9 +13,14 @@ use serde::de::DeserializeOwned;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 不把 4xx/5xx 当传输错误：状态码交给降级决策判断。
+/// 每个请求都有截止时间（文档 00「可靠」）：coordinator 卡住时续约线程、
+/// 热备轮询都不能无限等待。
 fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
-        ureq::config::Config::builder().http_status_as_error(false).build(),
+        ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(10)))
+            .build(),
     )
 }
 
@@ -160,6 +165,21 @@ impl CoordinatorClient for HttpCoordinatorClient {
 
     fn pool_nodes(&self) -> Result<PoolNodesReply> {
         self.get_signed("/pool/nodes")
+    }
+
+    fn release(&self, session_id: &str, req: &RenewRequest) -> Result<()> {
+        let path = session_path(session_id, SessionAction::Release);
+        let reply: serde_json::Value = self.signed_post(&path, req)?;
+        anyhow::ensure!(
+            reply["ok"] == true,
+            "释放租约被拒：{}",
+            reply["error"].as_str().unwrap_or_default()
+        );
+        Ok(())
+    }
+
+    fn status(&self, session_id: &str) -> Result<StatusReply> {
+        self.status_signed(session_id)
     }
 }
 
