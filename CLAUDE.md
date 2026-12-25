@@ -18,7 +18,7 @@
 
 ## 约束
 
-- 我们自己写的程序全部用 Rust：`jita`（节点 + GUI，iced 0.14 的 `gui` feature，`--no-default-features` 即无头构建）、worker（workers-rs 编译为 WASM）。agent 在容器里用的工具不受此限。
+- 我们自己写的程序以 Rust 为主：`jita` 本机节点/CLI 用 Rust；桌面客户端 `gui` 用 Tauri 2（Rust 后端 + React/TS 前端，WebView 只做界面）；worker 用 workers-rs 编译为 WASM。agent 在容器里用的工具不受此限。
 - agent 循环、模型客户端、对话压缩用 goose 的 GDK（`goose-agent`、`goose-providers`、`goose-context-management`），锁定精确版本。
 - 会话日志的外层格式自己定义，goose 的 `Message` 只作为记录里的内容。
 - 会话内容、工作区快照、浏览器状态、凭据只在节点之间点对点同步，不能经 Cloudflare 存储。

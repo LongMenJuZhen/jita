@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "gui",
+  "productName": "Jita",
   "version": "0.1.0",
   "identifier": "com.lmz.jita.gui",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "gui",
+        "title": "Jita",
         "width": 800,
         "height": 600
       }

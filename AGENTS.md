@@ -18,13 +18,14 @@
 
 ## 硬约束
 
-- 全部用 Rust。注释用中文。文件路径用 `std::path`，不拼字符串。只被一个函数用的常量和变量放在函数体里。
+- 程序以 Rust 为主：本机节点/CLI 和 worker 用 Rust；桌面 GUI 用 Tauri 2（React/TS 前端 + Rust 后端，WebView 只做界面）。注释用中文。文件路径用 `std::path`，不拼字符串。只被一个函数用的常量和变量放在函数体里。
 - `jita-core`（`crates/core`）不依赖任何具体服务，尤其不依赖 goose；goose 只出现在 `jita-session`（`crates/svc-session`）。
 - `jita-protocol`、`jita-arbiter` 不依赖 tokio，必须能编译到 `wasm32-unknown-unknown`。
 - 会话日志是唯一真相：先写意图、再执行、再写完成；已有完成记录的意图绝不重做（`docs/02`）。不要绕过它直接改状态。
 - 单机必须完整可用，不配置 Cloudflare、断网时也一样。
-- `cargo build -p jita --no-default-features` 不能拉进 iced 或 wgpu。
+- 无头构建不能拉进 Tauri / WebView 等 GUI 依赖。
 - 验收门槛做成自动测试，测试名前缀 `m0_`…`m5_`；故障注入用真实手段（kill -9、断网、超时），不要用 mock 冒充。
+- 依赖用当前大版本内的最新小版本（`cargo update` / `bun update` 维护 lock）；不跨大版本追新，除非有明确理由。
 
 ## 协作规则（多 agent 并行时）
 

@@ -70,7 +70,7 @@
 
 ```mermaid
 flowchart TB
-    client["客户端（iced）"]
+    client["客户端（Tauri）"]
     subgraph fw["框架层（jita 核心 + 仲裁者）"]
         direction LR
         roster["名册与能力"]
@@ -112,7 +112,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    client["原生客户端（iced）<br/>看进度 · 发指令 · 收通知，本地解密"]
+    client["Tauri 客户端<br/>看进度 · 发指令 · 收通知，本地解密"]
     subgraph cf["coordinator（workers-rs + Durable Objects）"]
         sdo["SessionDO：租约与 epoch、各节点副本 seq、中继"]
         pdo["PoolDO：节点名册、证书公钥、配对请求"]
@@ -139,7 +139,7 @@ flowchart TB
 | jita · agent 服务 | Rust | agent 定义与权限、工具注册表、提示词、压缩、命令、skills、MCP（`crates/agent`） | — |
 | jita · 框架核心 | Rust | DriverLease 后台续约（热路径不联网）、点对点复制（会话批次、git 快照、浏览器状态、凭据密文）、放置、路由、容器管理、凭据注入、coordinator 签名客户端 | iroh（P2P QUIC）、git、podman、redb |
 | jita · agent 会话服务 | Rust | 会话日志、工具、TUI、快照与还原、接管时的恢复逻辑、`git`/`gh` 包装的后端 | goose-agent、goose-providers、goose-context-management、ratatui |
-| 客户端 | Rust 原生（iced 0.14） | 桌面界面（会话 / 凭据 / 多机页），作为 iroh 节点直连节点，在本地解密 | 无 |
+| 客户端 | Tauri 2（Rust 后端 + React/TS 前端） | 桌面界面（会话 / 凭据 / 多机页），作为 iroh 节点直连节点，在本地解密 | Tauri、WebView |
 
 Cloudflare 上只有两类 Durable Object：
 

@@ -1,0 +1,16 @@
+[package]
+name = "jita-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# 本机用的共享核心：配置 profile、coordinator 客户端等；不依赖 GUI。
+[dependencies]
+anyhow = { workspace = true }
+config = { workspace = true }
+dirs = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+ureq = { workspace = true }

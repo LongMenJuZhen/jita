@@ -1,17 +1,23 @@
 [workspace]
 resolver = "3"
-members = ["crates/worker","crates/gui/src-tauri"]
-default-members = ["crates/worker"]
+members = ["crates/*", "gui/src-tauri"]
+default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-worker = "0.10.0"
+worker = "0.10"
+anyhow = "1"
+config = { version = "0.15", default-features = false, features = ["toml"] }
+dirs = "7"
+rustls = "0.23"
+toml = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 
 [workspace.lints.clippy]
 await_holding_invalid_type = "deny"
