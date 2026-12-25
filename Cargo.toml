@@ -1,17 +1,7 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/protocol",
-    "crates/arbiter",
-    "crates/core",
-    "crates/svc-session",
-    "crates/svc-local-models",
-    "crates/agent",
-    "crates/jita",
-    "crates/worker",
-]
-# 裸 cargo run / cargo test 默认作用于用户二进制所在的包
-default-members = ["crates/jita"]
+members = ["crates/worker","crates/gui/src-tauri"]
+default-members = ["crates/worker"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,34 +9,44 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-jita-protocol = { path = "crates/protocol" }
-jita-arbiter = { path = "crates/arbiter" }
-jita-core = { path = "crates/core" }
-jita-session = { path = "crates/svc-session" }
-jita-local-models = { path = "crates/svc-local-models" }
-jita-agent = { path = "crates/agent" }
-# 界面框架锁精确版本（文档 13）；tokio 定时器给 `iced::time::every` 提供 backend
-iced = { version = "=0.14.0", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-anyhow = "1"
-crc32fast = "1"
-thiserror = "2"
-tokio = { version = "1", features = ["full"] }
-# 文档 01/08：GDK 锁定精确版本，升级前先跑 M0 的 kill 测试
-goose-agent = "=0.1.0-alpha.13"
-goose-providers = "=0.1.0-alpha.13"
-rustls = { version = "0.23", features = ["ring"] }
-toml = "0.8"
-goose-provider-types = "=0.1.0-alpha.13"
-rmcp = { version = "=3.4.1", default-features = false, features = ["schemars", "server"] }
-async-trait = "0.1"
-tokio-util = { version = "0.7", features = ["compat"] }
-age = "=0.12.1"
-sha2 = "0.10"
-iroh = "=1.4.1"
-ed25519-dalek = { version = "2.1", features = ["rand_core"] }
-x25519-dalek = "2.0"
-rand_core = { version = "0.6", features = ["getrandom"] }
-chacha20poly1305 = "0.10"
-hkdf = "0.12"
+worker = "0.10.0"
+
+[workspace.lints.clippy]
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
+disallowed_methods = "deny"
+expect_used = "deny"
+identity_op = "deny"
+manual_clamp = "deny"
+manual_filter = "deny"
+manual_find = "deny"
+manual_flatten = "deny"
+manual_map = "deny"
+manual_memcpy = "deny"
+manual_non_exhaustive = "deny"
+manual_ok_or = "deny"
+manual_range_contains = "deny"
+manual_retain = "deny"
+manual_strip = "deny"
+manual_try_fold = "deny"
+manual_unwrap_or = "deny"
+needless_borrow = "deny"
+needless_borrowed_reference = "deny"
+needless_collect = "deny"
+needless_late_init = "deny"
+needless_option_as_deref = "deny"
+needless_question_mark = "deny"
+needless_update = "deny"
+redundant_clone = "deny"
+redundant_closure = "deny"
+redundant_closure_for_method_calls = "deny"
+redundant_static_lifetimes = "deny"
+trivially_copy_pass_by_ref = "deny"
+uninlined_format_args = "deny"
+unnecessary_filter_map = "deny"
+unnecessary_lazy_evaluations = "deny"
+unnecessary_sort_by = "deny"
+unnecessary_to_owned = "deny"
+unwrap_used = "deny"

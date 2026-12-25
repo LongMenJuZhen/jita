@@ -3,3 +3,8 @@
 .jj/
 .claude/
 .vscode/
+
+# worker-build / wrangler 产物
+crates/worker/build/
+crates/worker/node_modules/
+crates/worker/.wrangler/

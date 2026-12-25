@@ -4,13 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# 文档 01：coordinator 用 workers-rs 编译成 WASM，跑在 Cloudflare 上。
+# Cloudflare Workers + Durable Objects：多机 coordinator（最小版）。
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
-worker = "0.9.0"
-jita-protocol = { workspace = true }
-jita-arbiter = { workspace = true }
 serde = { workspace = true }
+
+# Worker / Durable Object 相关依赖只在 wasm32 目标编入。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 serde_json = { workspace = true }
+worker = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

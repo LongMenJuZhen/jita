@@ -2,25 +2,24 @@ name = "jita-coordinator"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-01-01"
 
-# 文档 01：coordinator 只管「谁能写」，会话内容不上云。
+# 文档 01：coordinator 只管「谁能写」和节点在线状态，会话内容不上云。
 [[durable_objects.bindings]]
 name = "SESSION_DO"
 class_name = "SessionDo"
 
-# SQLite-backed Durable Object：workers-rs 的 state.storage().sql() 可用，
-# 交接事件落在 handover_events 表里；alarm() 驱动租约过期替补。
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["SessionDo"]
-
-[build]
-command = "cargo install -q worker-build && worker-build --release"
-
-# 文档 13 阶段 2：PoolDO 存名册、配对请求、SETUP_TOKEN 引导状态、nonce。
 [[durable_objects.bindings]]
 name = "POOL_DO"
 class_name = "PoolDo"
 
+# SQLite-backed Durable Object；alarm() 驱动租约过期替补。
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SessionDo"]
+
+# 池级 DO：节点名册与在线状态（心跳）。
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["PoolDo"]
+
+[build]
+command = "worker-build --release"
